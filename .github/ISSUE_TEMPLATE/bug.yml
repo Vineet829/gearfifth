@@ -1,0 +1,91 @@
+name: Bug report
+description: Something in Gear Fifth does not work as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Never paste an API key, token or private code. Report a security problem
+        privately instead; see SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: Gear Fifth version
+      description: The output of `gearfifth --version`.
+      placeholder: gearfifth 0.3.0
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: macOS 15.5, Ubuntu 24.04, or WSL2 Ubuntu on Windows 11
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python version
+      placeholder: "3.13.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Install method
+      options:
+        - uv tool install git+https://github.com/Vineet829/gearfifth
+        - A clone set up with scripts/install.sh
+        - Wheel from a GitHub release
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: server
+    attributes:
+      label: Model server
+      description: The SERVER part of the `model = "SERVER/MODEL"` setting, as `gearfifth models` shows it. Do not include keys or private endpoints.
+      options:
+        - ollama
+        - lmstudio
+        - llamacpp
+        - vllm
+        - mlx
+        - sglang
+        - openrouter
+        - deepseek
+        - groq
+        - together
+        - fireworks
+        - huggingface
+        - openai
+        - anthropic
+        - Another server or address
+        - No model involved
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Commands and settings, ideally in a small project.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Relevant output
+      description: The error message or an excerpt of `--json` output, and the crash record from `~/.gearfifth/crash` if Gear Fifth printed one, with private content removed.
+      render: text

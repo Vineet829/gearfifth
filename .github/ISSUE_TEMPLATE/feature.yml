@@ -1,0 +1,43 @@
+name: Feature request
+description: Propose a new capability or a change to existing behaviour.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Large changes need an agreed issue before a pull request; see
+        CONTRIBUTING.md. FEATURES.md lists planned work.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you are trying to do, and what stops you today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: The behaviour you propose, and what it would not change.
+    validations:
+      required: true
+  - type: input
+    id: roadmap
+    attributes:
+      label: Related roadmap item
+      description: An ID from FEATURES.md (such as T5), if one applies.
+  - type: dropdown
+    id: model_visible
+    attributes:
+      label: Does it change what the model sees?
+      description: Prompts, tool names, tool descriptions or schemas, orchestration, routing or context.
+      options:
+        - "No"
+        - "Yes"
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered

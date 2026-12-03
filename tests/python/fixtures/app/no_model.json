@@ -1,0 +1,21 @@
+[
+ {
+  "request": {
+   "method": "open",
+   "params": {
+    "workspace": "/work/project"
+   }
+  },
+  "packets": [
+   {
+    "id": "$self",
+    "error": {
+     "code": "invalid_arguments",
+     "message": "No model is set. Run: gearfifth connect\nIt finds the model servers on this computer and the services you have keys for, asks which model to use and saves your choice.\nFor one run instead: gearfifth --provider SERVER --model MODEL\n  SERVER is ollama, llamacpp, lmstudio, vllm, mlx, sglang on this computer,\n  or a hosted service such as openrouter, groq or anthropic, with its key variable set.",
+     "retryable": false,
+     "side_effect": "none"
+    }
+   }
+  ]
+ }
+]

@@ -1,0 +1,380 @@
+[
+ {
+  "request": {
+   "method": "open",
+   "params": {
+    "workspace": "/work/project",
+    "provider": "openai-compatible",
+    "model": "offline-fixture",
+    "endpoint": "http://127.0.0.1:8000/v1",
+    "mode": "build"
+   }
+  },
+  "packets": [
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T004558Z-bfef7672",
+     "seq": 1,
+     "ts_ms": 1795308358526,
+     "kind": {
+      "type": "session_started",
+      "workspace": "/work/project",
+      "model": {
+       "provider": "openai-compatible",
+       "model": "offline-fixture",
+       "endpoint": "http://127.0.0.1:8000/v1"
+      },
+      "mode": "build",
+      "approval": "remember",
+      "enforcement": {
+       "kind": "host"
+      },
+      "strict": false,
+      "limits": {
+       "max_turns": 50,
+       "max_task_duration_ms": 1800000,
+       "command_timeout_ms": 120000,
+       "max_command_timeout_ms": 600000,
+       "tool_output_max_bytes": 30720,
+       "file_read_max_lines": 2000,
+       "file_read_max_bytes": 262144,
+       "instructions_max_bytes": 32768,
+       "compact_for": "window",
+       "compact_within_task": true
+      },
+      "instructions": [],
+      "gearfifth_version": "0.3.0"
+     }
+    }
+   },
+   {
+    "id": "$self",
+    "result": {
+     "protocol_version": 1,
+     "session_id": "20261122T004558Z-bfef7672",
+     "workspace": "/work/project",
+     "mode": "build",
+     "model": {
+      "provider": "openai-compatible",
+      "model": "offline-fixture"
+     },
+     "model_roles": {},
+     "approval": "remember",
+     "enforcement": {
+      "kind": "host"
+     },
+     "strict": false,
+     "limits": {
+      "max_turns": 50,
+      "max_task_duration_ms": 1800000,
+      "command_timeout_ms": 120000,
+      "max_command_timeout_ms": 600000,
+      "tool_output_max_bytes": 30720,
+      "file_read_max_lines": 2000,
+      "file_read_max_bytes": 262144,
+      "instructions_max_bytes": 32768,
+      "compact_for": "window",
+      "compact_within_task": true
+     },
+     "warnings": [],
+     "uncertain": [],
+     "partial_tail_saved_to": null,
+     "integrations": {
+      "mcp": [],
+      "lsp": [],
+      "hooks": []
+     },
+     "busy": false
+    }
+   }
+  ]
+ },
+ {
+  "request": {
+   "method": "history",
+   "params": {}
+  },
+  "packets": [
+   {
+    "id": "$self",
+    "result": {
+     "items": [],
+     "truncated": false,
+     "total_visible": 0
+    }
+   }
+  ]
+ },
+ {
+  "request": {
+   "method": "send",
+   "params": {
+    "text": "Run the slow check"
+   }
+  },
+  "packets": [
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T004558Z-bfef7672",
+     "seq": 2,
+     "ts_ms": 1795308358528,
+     "kind": {
+      "type": "user_message",
+      "text": "Run the slow check"
+     }
+    }
+   },
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T004558Z-bfef7672",
+     "seq": 3,
+     "ts_ms": 1795308358587,
+     "kind": {
+      "type": "assistant_message",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "call_0",
+        "name": "shell",
+        "arguments": {
+         "command": "sleep 5"
+        }
+       }
+      ],
+      "stop": {
+       "kind": "tool_use"
+      },
+      "usage": {
+       "input_tokens": 20,
+       "output_tokens": 5
+      }
+     }
+    }
+   },
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T004558Z-bfef7672",
+     "seq": 4,
+     "ts_ms": 1795308358587,
+     "kind": {
+      "type": "tool_call_requested",
+      "call": {
+       "id": "call_0",
+       "name": "shell",
+       "arguments": {
+        "command": "sleep 5"
+       }
+      }
+     }
+    }
+   },
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T004558Z-bfef7672",
+     "seq": 5,
+     "ts_ms": 1795308358591,
+     "kind": {
+      "type": "approval_requested",
+      "request": {
+       "id": "approval-18b7691b4ff149b28307eb817bc8e4cd",
+       "action": {
+        "call": {
+         "id": "call_0",
+         "name": "shell",
+         "arguments": {
+          "command": "sleep 5",
+          "cwd": "/work/project",
+          "timeout_ms": 120000
+         }
+        },
+        "effects": [
+         "execute"
+        ],
+        "cwd": "/work/project",
+        "targets": [],
+        "summary": "Run: sleep 5",
+        "exec": {
+         "command": {
+          "program": "/bin/sh",
+          "args": [
+           "-c",
+           "sleep 5"
+          ],
+          "cwd": "/work/project",
+          "env": {
+           "PATH": "/usr/bin:/bin",
+           "HOME": "/work/home",
+           "TMPDIR": "/work/tmp",
+           "LANG": "C.UTF-8"
+          }
+         },
+         "enforcement": {
+          "kind": "host"
+         },
+         "limits": {
+          "timeout_ms": 120000,
+          "max_output_bytes": 30720
+         }
+        },
+        "fingerprint": "5b4aae8d1487e9a7208ec4db38ed070f75275799ae0951d34ce0b9d0604b6ccc"
+       },
+       "policy_revision": 0,
+       "reason": "This action can change files, run a command, or access the network",
+       "scopes": [
+        "once",
+        "session"
+       ],
+       "classification": {
+        "label": "safe",
+        "reason": "only reads: sleep 5",
+        "part": "sleep 5",
+        "effect": "only reads"
+       }
+      }
+     }
+    }
+   },
+   {
+    "approval": {
+     "id": "approval-18b7691b4ff149b28307eb817bc8e4cd",
+     "action": {
+      "call": {
+       "id": "call_0",
+       "name": "shell",
+       "arguments": {
+        "command": "sleep 5",
+        "cwd": "/work/project",
+        "timeout_ms": 120000
+       }
+      },
+      "effects": [
+       "execute"
+      ],
+      "cwd": "/work/project",
+      "targets": [],
+      "summary": "Run: sleep 5",
+      "exec": {
+       "command": {
+        "program": "/bin/sh",
+        "args": [
+         "-c",
+         "sleep 5"
+        ],
+        "cwd": "/work/project",
+        "env": {
+         "PATH": "/usr/bin:/bin",
+         "HOME": "/work/home",
+         "TMPDIR": "/work/tmp",
+         "LANG": "C.UTF-8"
+        }
+       },
+       "enforcement": {
+        "kind": "host"
+       },
+       "limits": {
+        "timeout_ms": 120000,
+        "max_output_bytes": 30720
+       }
+      },
+      "fingerprint": "5b4aae8d1487e9a7208ec4db38ed070f75275799ae0951d34ce0b9d0604b6ccc"
+     },
+     "policy_revision": 0,
+     "reason": "This action can change files, run a command, or access the network",
+     "scopes": [
+      "once",
+      "session"
+     ],
+     "classification": {
+      "label": "safe",
+      "reason": "only reads: sleep 5",
+      "part": "sleep 5",
+      "effect": "only reads"
+     },
+     "request_id": "approval-18b7691b4ff149b28307eb817bc8e4cd"
+    }
+   }
+  ]
+ },
+ {
+  "request": {
+   "method": "approve",
+   "params": {
+    "request_id": "approval-18b7691b4ff149b28307eb817bc8e4cd",
+    "response": {
+     "decision": "approve",
+     "scope": "once"
+    }
+   }
+  },
+  "packets": [
+   {
+    "id": "$self",
+    "result": {
+     "accepted": true
+    }
+   },
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T004558Z-bfef7672",
+     "seq": 6,
+     "ts_ms": 1795308358592,
+     "kind": {
+      "type": "approval_resolved",
+      "request_id": "approval-18b7691b4ff149b28307eb817bc8e4cd",
+      "fingerprint": "5b4aae8d1487e9a7208ec4db38ed070f75275799ae0951d34ce0b9d0604b6ccc",
+      "policy_revision": 0,
+      "response": {
+       "decision": "approve",
+       "scope": "once"
+      },
+      "by": "user"
+     }
+    }
+   },
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T004558Z-bfef7672",
+     "seq": 7,
+     "ts_ms": 1795308359097,
+     "kind": {
+      "type": "checkpoint_saved",
+      "call_id": "call_0",
+      "files": [],
+      "workspace": 1
+     }
+    }
+   },
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T004558Z-bfef7672",
+     "seq": 8,
+     "ts_ms": 1795308359097,
+     "kind": {
+      "type": "tool_started",
+      "call_id": "call_0",
+      "tool": "shell",
+      "fingerprint": "5b4aae8d1487e9a7208ec4db38ed070f75275799ae0951d34ce0b9d0604b6ccc",
+      "effects": [
+       "execute"
+      ],
+      "summary": "Run: sleep 5",
+      "classification": {
+       "label": "safe"
+      }
+     }
+    }
+   },
+   {
+    "transport_closed": true
+   }
+  ]
+ }
+]

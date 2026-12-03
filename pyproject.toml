@@ -1,0 +1,104 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "gearfifth"
+dynamic = ["version"]
+description = "Terminal agent built for coding first and usable for other work on files, with approvals for edits and commands, resumable sessions, command isolation and a reusable Python core"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+authors = [{ name = "Vineet Singh" }]
+keywords = ["agent", "coding-agent", "llm", "terminal", "cli", "tdd", "mcp", "acp"]
+classifiers = [
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Software Development",
+]
+dependencies = [
+  "httpx>=0.28,<1",
+  "pathspec>=0.12,<2",
+  "prompt-toolkit>=3.0.51,<4",
+  "pygments>=2.19,<3",
+  "regex>=2024.11.6",
+]
+
+[project.optional-dependencies]
+# PDF reading in docs mode. The base install reads every other document format
+# with the standard library only; pypdf is pure Python and has no dependencies.
+pdf = ["pypdf>=7.1.1,<8"]
+# The desktop app, gearfifth-app: a native window around a web page drawn by Qt's
+# web engine (Chromium); no network use of its own.
+app = ["PySide6-Essentials>=6.12,<7", "PySide6-WebEngine>=6.12,<7"]
+
+[project.scripts]
+gearfifth = "gearfifth.cli:main"
+gearfifth-app = "gearfifth.app.main:main"
+gearfifth-server = "gearfifth.server:main"
+gearfifth-acp = "gearfifth.acp:main"
+
+[project.urls]
+Homepage = "https://github.com/Vineet829/gearfifth"
+Documentation = "https://github.com/Vineet829/gearfifth#readme"
+Source = "https://github.com/Vineet829/gearfifth"
+Issues = "https://github.com/Vineet829/gearfifth/issues"
+Changelog = "https://github.com/Vineet829/gearfifth/blob/main/CHANGELOG.md"
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.26", "ruff>=0.11"]
+
+[tool.hatch.version]
+path = "src/gearfifth/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gearfifth"]
+
+# The sdist holds what a source build and the Python tests need. Some tests
+# import helpers from scripts/, and some read the models guide and the VS Code
+# page they check against.
+[tool.hatch.build.targets.sdist]
+only-include = [
+  "src/gearfifth",
+  "tests/python",
+  "scripts",
+  "docs/MODELS.md",
+  "editors/vscode/media/app.js",
+  "editors/vscode/media/index.html",
+  "CHANGELOG.md",
+  "LICENSE",
+  "README.md",
+  "pyproject.toml",
+  "uv.lock",
+]
+
+[tool.uv]
+# The version is read from src/gearfifth/__init__.py, so a change there must
+# rebuild the installed package metadata.
+cache-keys = [{ file = "pyproject.toml" }, { file = "src/gearfifth/__init__.py" }]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/python"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+# Lint and format cover every Python file in the repository: `ruff check` and
+# `ruff format` with no paths. Python examples in Markdown are not formatted.
+# The scripts import their sibling modules, such as features_cli, so scripts/
+# is a source root for import sorting.
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+include = ["*.py"]
+src = ["src", "scripts"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]

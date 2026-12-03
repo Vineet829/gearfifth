@@ -1,0 +1,62 @@
+{
+  "name": "gearfifth",
+  "displayName": "Gear Fifth",
+  "description": "A simple editor interface to the local Gear Fifth Python agent.",
+  "version": "0.2.0",
+  "publisher": "gearfifth-local",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Vineet829/gearfifth",
+    "directory": "editors/vscode"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Gear Fifth starts a local agent process and requires a trusted workspace."
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "gearfifth.open",
+        "title": "Gear Fifth: Open"
+      },
+      {
+        "command": "gearfifth.resume",
+        "title": "Gear Fifth: Resume Session"
+      },
+      {
+        "command": "gearfifth.selection",
+        "title": "Gear Fifth: Add Selection to Draft"
+      }
+    ],
+    "configuration": {
+      "title": "Gear Fifth",
+      "properties": {
+        "gearfifth.pythonPath": {
+          "type": "string",
+          "default": "python3",
+          "scope": "machine",
+          "description": "Python executable with Gear Fifth installed. Set this in user settings."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}

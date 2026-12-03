@@ -1,0 +1,1303 @@
+[
+ {
+  "request": {
+   "method": "open",
+   "params": {
+    "workspace": "/work/project",
+    "provider": "openai-compatible",
+    "model": "offline-fixture",
+    "endpoint": "http://127.0.0.1:8000/v1",
+    "mode": "build"
+   }
+  },
+  "packets": [
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T195456Z-56905e87",
+     "seq": 1,
+     "ts_ms": 1795377296840,
+     "kind": {
+      "type": "session_started",
+      "workspace": "/work/project",
+      "model": {
+       "provider": "openai-compatible",
+       "model": "offline-fixture",
+       "endpoint": "http://127.0.0.1:8000/v1"
+      },
+      "mode": "build",
+      "approval": "remember",
+      "enforcement": {
+       "kind": "host"
+      },
+      "strict": false,
+      "limits": {
+       "max_turns": 50,
+       "max_task_duration_ms": 1800000,
+       "command_timeout_ms": 120000,
+       "max_command_timeout_ms": 600000,
+       "tool_output_max_bytes": 30720,
+       "file_read_max_lines": 2000,
+       "file_read_max_bytes": 262144,
+       "instructions_max_bytes": 32768,
+       "compact_for": "window",
+       "compact_within_task": true
+      },
+      "instructions": [],
+      "gearfifth_version": "0.3.0"
+     }
+    }
+   },
+   {
+    "id": "$self",
+    "result": {
+     "protocol_version": 1,
+     "session_id": "20261122T195456Z-56905e87",
+     "workspace": "/work/project",
+     "mode": "build",
+     "model": {
+      "provider": "openai-compatible",
+      "model": "offline-fixture"
+     },
+     "model_roles": {},
+     "approval": "remember",
+     "enforcement": {
+      "kind": "host"
+     },
+     "strict": false,
+     "limits": {
+      "max_turns": 50,
+      "max_task_duration_ms": 1800000,
+      "command_timeout_ms": 120000,
+      "max_command_timeout_ms": 600000,
+      "tool_output_max_bytes": 30720,
+      "file_read_max_lines": 2000,
+      "file_read_max_bytes": 262144,
+      "instructions_max_bytes": 32768,
+      "compact_for": "window",
+      "compact_within_task": true
+     },
+     "warnings": [],
+     "notices": [],
+     "uncertain": [],
+     "partial_tail_saved_to": null,
+     "integrations": {
+      "mcp": [],
+      "lsp": [],
+      "hooks": []
+     },
+     "busy": false,
+     "resume_notices": []
+    }
+   }
+  ]
+ },
+ {
+  "request": {
+   "method": "history",
+   "params": {}
+  },
+  "packets": [
+   {
+    "id": "$self",
+    "result": {
+     "items": [],
+     "truncated": false,
+     "total_visible": 0
+    }
+   }
+  ]
+ },
+ {
+  "request": {
+   "method": "command",
+   "params": {
+    "text": "/mode"
+   }
+  },
+  "packets": [
+   {
+    "id": "$self",
+    "result": {
+     "text": "Current mode: build (Edit & execute). Choose with /mode plan, /mode build or /mode tdd.\n",
+     "continue": true,
+     "truncated": false
+    }
+   }
+  ]
+ },
+ {
+  "request": {
+   "method": "send",
+   "params": {
+    "text": "Change value.txt to new"
+   }
+  },
+  "packets": [
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T195456Z-56905e87",
+     "seq": 2,
+     "ts_ms": 1795377296842,
+     "kind": {
+      "type": "user_message",
+      "text": "Change value.txt to new"
+     }
+    }
+   },
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T195456Z-56905e87",
+     "seq": 3,
+     "ts_ms": 1795377296884,
+     "kind": {
+      "type": "assistant_message",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "call_0",
+        "name": "read",
+        "arguments": {
+         "path": "value.txt"
+        }
+       }
+      ],
+      "stop": {
+       "kind": "tool_use"
+      },
+      "usage": {
+       "input_tokens": 20,
+       "output_tokens": 5
+      }
+     }
+    }
+   },
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T195456Z-56905e87",
+     "seq": 4,
+     "ts_ms": 1795377296884,
+     "kind": {
+      "type": "tool_call_requested",
+      "call": {
+       "id": "call_0",
+       "name": "read",
+       "arguments": {
+        "path": "value.txt"
+       }
+      }
+     }
+    }
+   },
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T195456Z-56905e87",
+     "seq": 5,
+     "ts_ms": 1795377296889,
+     "kind": {
+      "type": "tool_started",
+      "call_id": "call_0",
+      "tool": "read",
+      "fingerprint": "46fd53e9ee65e47747bdfcaa8fb0907f304fe693ce0207f6ca3d8debe8ac98b8",
+      "effects": [
+       "read"
+      ],
+      "summary": "Read value.txt",
+      "classification": {
+       "label": "safe"
+      }
+     }
+    }
+   },
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T195456Z-56905e87",
+     "seq": 6,
+     "ts_ms": 1795377296891,
+     "kind": {
+      "type": "tool_finished",
+      "result": {
+       "call_id": "call_0",
+       "status": "success",
+       "output": "value.txt (1 lines)\n1: old\n",
+       "truncated": false,
+       "observed": [
+        {
+         "path": "/work/project/value.txt",
+         "sha256": "01d09d19c2139a46aebfb577780d123d7396e97201bc7ead210a2ebff8239dee"
+        }
+       ]
+      }
+     }
+    }
+   },
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T195456Z-56905e87",
+     "seq": 7,
+     "ts_ms": 1795377296898,
+     "kind": {
+      "type": "assistant_message",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "g5_call_1",
+        "name": "edit",
+        "arguments": {
+         "path": "value.txt",
+         "old": "old\n",
+         "new": "new\n"
+        }
+       }
+      ],
+      "stop": {
+       "kind": "tool_use"
+      },
+      "usage": {
+       "input_tokens": 20,
+       "output_tokens": 5
+      }
+     }
+    }
+   },
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T195456Z-56905e87",
+     "seq": 8,
+     "ts_ms": 1795377296899,
+     "kind": {
+      "type": "tool_call_requested",
+      "call": {
+       "id": "g5_call_1",
+       "name": "edit",
+       "arguments": {
+        "path": "value.txt",
+        "old": "old\n",
+        "new": "new\n"
+       }
+      }
+     }
+    }
+   },
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T195456Z-56905e87",
+     "seq": 9,
+     "ts_ms": 1795377296902,
+     "kind": {
+      "type": "approval_requested",
+      "request": {
+       "id": "approval-c8f3d0b18eb541c0b429981cd3cde003",
+       "action": {
+        "call": {
+         "id": "g5_call_1",
+         "name": "edit",
+         "arguments": {
+          "path": "/work/project/value.txt",
+          "old": "old\n",
+          "new": "new\n"
+         }
+        },
+        "effects": [
+         "write"
+        ],
+        "cwd": "/work/project",
+        "targets": [
+         {
+          "path": "/work/project/value.txt",
+          "access": "modify",
+          "precondition": {
+           "kind": "unchanged",
+           "sha256": "01d09d19c2139a46aebfb577780d123d7396e97201bc7ead210a2ebff8239dee"
+          }
+         }
+        ],
+        "summary": "Edit value.txt\n--- value.txt\n+++ value.txt\n@@ -1 +1 @@\n-old\n+new\n",
+        "fingerprint": "89aa4b12ceed2242fd81a1c1dbcc730d8405c906d63a18708a55122442fd658d"
+       },
+       "policy_revision": 0,
+       "reason": "This action can change files, run a command, or access the network",
+       "scopes": [
+        "once",
+        "session"
+       ],
+       "classification": {
+        "label": "change",
+        "reason": "edits a file; /undo can restore it: value.txt",
+        "part": "value.txt",
+        "effect": "edits a file; /undo can restore it"
+       }
+      }
+     }
+    }
+   },
+   {
+    "approval": {
+     "id": "approval-c8f3d0b18eb541c0b429981cd3cde003",
+     "action": {
+      "call": {
+       "id": "g5_call_1",
+       "name": "edit",
+       "arguments": {
+        "path": "/work/project/value.txt",
+        "old": "old\n",
+        "new": "new\n"
+       }
+      },
+      "effects": [
+       "write"
+      ],
+      "cwd": "/work/project",
+      "targets": [
+       {
+        "path": "/work/project/value.txt",
+        "access": "modify",
+        "precondition": {
+         "kind": "unchanged",
+         "sha256": "01d09d19c2139a46aebfb577780d123d7396e97201bc7ead210a2ebff8239dee"
+        }
+       }
+      ],
+      "summary": "Edit value.txt\n--- value.txt\n+++ value.txt\n@@ -1 +1 @@\n-old\n+new\n",
+      "fingerprint": "89aa4b12ceed2242fd81a1c1dbcc730d8405c906d63a18708a55122442fd658d"
+     },
+     "policy_revision": 0,
+     "reason": "This action can change files, run a command, or access the network",
+     "scopes": [
+      "once",
+      "session"
+     ],
+     "classification": {
+      "label": "change",
+      "reason": "edits a file; /undo can restore it: value.txt",
+      "part": "value.txt",
+      "effect": "edits a file; /undo can restore it"
+     },
+     "request_id": "approval-c8f3d0b18eb541c0b429981cd3cde003",
+     "display": {
+      "overview": [
+       "Tool: edit · Effects: write",
+       "modify: value.txt"
+      ],
+      "summary": "Edit value.txt\n--- value.txt\n+++ value.txt\n@@ -1 +1 @@\n-old\n+new\n",
+      "notice": null,
+      "notes": [],
+      "reason": "This action can change files, run a command, or access the network"
+     }
+    }
+   }
+  ]
+ },
+ {
+  "request": {
+   "method": "approve",
+   "params": {
+    "request_id": "approval-c8f3d0b18eb541c0b429981cd3cde003",
+    "response": {
+     "decision": "approve",
+     "scope": "once"
+    }
+   }
+  },
+  "packets": [
+   {
+    "id": "$self",
+    "result": {
+     "accepted": true
+    }
+   },
+   {
+    "event": {
+     "type": "approval_closed",
+     "request_id": "approval-c8f3d0b18eb541c0b429981cd3cde003"
+    }
+   },
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T195456Z-56905e87",
+     "seq": 10,
+     "ts_ms": 1795377296903,
+     "kind": {
+      "type": "approval_resolved",
+      "request_id": "approval-c8f3d0b18eb541c0b429981cd3cde003",
+      "fingerprint": "89aa4b12ceed2242fd81a1c1dbcc730d8405c906d63a18708a55122442fd658d",
+      "policy_revision": 0,
+      "response": {
+       "decision": "approve",
+       "scope": "once"
+      },
+      "by": "user"
+     }
+    }
+   },
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T195456Z-56905e87",
+     "seq": 11,
+     "ts_ms": 1795377296904,
+     "kind": {
+      "type": "checkpoint_saved",
+      "call_id": "g5_call_1",
+      "files": [
+       {
+        "path": "/work/project/value.txt",
+        "before": "01d09d19c2139a46aebfb577780d123d7396e97201bc7ead210a2ebff8239dee"
+       }
+      ]
+     }
+    }
+   },
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T195456Z-56905e87",
+     "seq": 12,
+     "ts_ms": 1795377296904,
+     "kind": {
+      "type": "tool_started",
+      "call_id": "g5_call_1",
+      "tool": "edit",
+      "fingerprint": "89aa4b12ceed2242fd81a1c1dbcc730d8405c906d63a18708a55122442fd658d",
+      "effects": [
+       "write"
+      ],
+      "summary": "Edit value.txt\n--- value.txt\n+++ value.txt\n@@ -1 +1 @@\n-old\n+new\n",
+      "classification": {
+       "label": "change"
+      }
+     }
+    }
+   },
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T195456Z-56905e87",
+     "seq": 13,
+     "ts_ms": 1795377296905,
+     "kind": {
+      "type": "tool_finished",
+      "result": {
+       "call_id": "g5_call_1",
+       "status": "success",
+       "output": "Updated value.txt",
+       "truncated": false,
+       "changed_paths": [
+        "/work/project/value.txt"
+       ],
+       "observed": [
+        {
+         "path": "/work/project/value.txt",
+         "sha256": "7aa7a5359173d05b63cfd682e3c38487f3cb4f7f1d60659fe59fab1505977d4c"
+        }
+       ]
+      }
+     }
+    }
+   },
+   {
+    "event": {
+     "type": "assistant_delta",
+     "text": "## Changed\n\nThe file `value.txt`"
+    }
+   },
+   {
+    "event": {
+     "type": "assistant_delta",
+     "text": " now holds **new**. Check it wi"
+    }
+   },
+   {
+    "event": {
+     "type": "assistant_delta",
+     "text": "th:\n\n```python\nfrom pathlib impor"
+    }
+   },
+   {
+    "event": {
+     "type": "assistant_delta",
+     "text": "t Path\n\nprint(Path('value.txt')."
+    }
+   },
+   {
+    "event": {
+     "type": "assistant_delta",
+     "text": "read_text())\n```\n\n- one edit, ap"
+    }
+   },
+   {
+    "event": {
+     "type": "assistant_delta",
+     "text": "proved once\n- no commands ran\n"
+    }
+   },
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T195456Z-56905e87",
+     "seq": 14,
+     "ts_ms": 1795377296913,
+     "kind": {
+      "type": "assistant_message",
+      "content": [
+       {
+        "type": "text",
+        "text": "## Changed\n\nThe file `value.txt` now holds **new**. Check it with:\n\n```python\nfrom pathlib import Path\n\nprint(Path('value.txt').read_text())\n```\n\n- one edit, approved once\n- no commands ran\n"
+       }
+      ],
+      "stop": {
+       "kind": "end_turn"
+      },
+      "usage": {
+       "input_tokens": 1200,
+       "output_tokens": 60
+      }
+     }
+    }
+   },
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T195456Z-56905e87",
+     "seq": 15,
+     "ts_ms": 1795377296913,
+     "kind": {
+      "type": "turn_ended",
+      "stop": "completed",
+      "usage": {
+       "input_tokens": 1240,
+       "output_tokens": 70,
+       "coverage": {
+        "attempts": 3,
+        "incomplete_attempts": 0
+       }
+      }
+     }
+    }
+   },
+   {
+    "id": "$send",
+    "result": {
+     "stop": "completed",
+     "final_text": "## Changed\n\nThe file `value.txt` now holds **new**. Check it with:\n\n```python\nfrom pathlib import Path\n\nprint(Path('value.txt').read_text())\n```\n\n- one edit, approved once\n- no commands ran\n",
+     "changed_files": [
+      "/work/project/value.txt"
+     ],
+     "commands": [],
+     "unresolved": [],
+     "usage": {
+      "input_tokens": 1240,
+      "output_tokens": 70,
+      "coverage": {
+       "attempts": 3,
+       "incomplete_attempts": 0
+      }
+     },
+     "model_calls": 3,
+     "context_tokens": 1260,
+     "context_window": null,
+     "plan": []
+    }
+   }
+  ]
+ },
+ {
+  "request": {
+   "method": "models",
+   "params": {}
+  },
+  "packets": [
+   {
+    "event": {
+     "type": "model_menu",
+     "menu": {
+      "current": "offline-fixture",
+      "in_use_name": "openai-compatible/offline-fixture",
+      "groups": [
+       {
+        "name": "openai-compatible",
+        "heading": "openai-compatible · openai-compatible at http://127.0.0.1:8000/v1",
+        "kind": "configured",
+        "label": "openai-compatible",
+        "address": "http://127.0.0.1:8000/v1",
+        "state": "asking",
+        "tone": "muted",
+        "line": "Asking openai-compatible for its models…",
+        "rows": [
+         {
+          "reference": "offline-fixture",
+          "model": "offline-fixture",
+          "details": [
+           "openai-compatible",
+           "in use"
+          ],
+          "context_window": null,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "not_running": false,
+          "in_use": true
+         }
+        ]
+       }
+      ],
+      "status": [
+       {
+        "tone": "muted",
+        "text": "Asking openai-compatible for its models…",
+        "source": "openai-compatible"
+       },
+       {
+        "tone": "muted",
+        "text": "Looking for model servers running on this computer…",
+        "source": ""
+       }
+      ],
+      "pinned": [],
+      "roles": [],
+      "roles_heading": "",
+      "searching": true,
+      "filling": true
+     }
+    }
+   },
+   {
+    "event": {
+     "type": "model_menu",
+     "menu": {
+      "current": "offline-fixture",
+      "in_use_name": "openai-compatible/offline-fixture",
+      "groups": [
+       {
+        "name": "openai-compatible",
+        "heading": "openai-compatible · openai-compatible at http://127.0.0.1:8000/v1",
+        "kind": "configured",
+        "label": "openai-compatible",
+        "address": "http://127.0.0.1:8000/v1",
+        "state": "asking",
+        "tone": "muted",
+        "line": "Asking openai-compatible for its models…",
+        "rows": [
+         {
+          "reference": "offline-fixture",
+          "model": "offline-fixture",
+          "details": [
+           "openai-compatible",
+           "in use"
+          ],
+          "context_window": null,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "not_running": false,
+          "in_use": true
+         }
+        ]
+       }
+      ],
+      "status": [
+       {
+        "tone": "muted",
+        "text": "Asking openai-compatible for its models…",
+        "source": "openai-compatible"
+       }
+      ],
+      "pinned": [],
+      "roles": [],
+      "roles_heading": "",
+      "searching": false,
+      "filling": true
+     }
+    }
+   },
+   {
+    "event": {
+     "type": "model_menu",
+     "menu": {
+      "current": "offline-fixture",
+      "in_use_name": "openai-compatible/offline-fixture",
+      "groups": [
+       {
+        "name": "openai-compatible",
+        "heading": "openai-compatible · openai-compatible at http://127.0.0.1:8000/v1",
+        "kind": "configured",
+        "label": "openai-compatible",
+        "address": "http://127.0.0.1:8000/v1",
+        "state": "listed",
+        "tone": "",
+        "line": "",
+        "rows": [
+         {
+          "reference": "offline-fixture",
+          "model": "offline-fixture",
+          "details": [
+           "openai-compatible",
+           "in use"
+          ],
+          "context_window": null,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "not_running": false,
+          "in_use": true
+         },
+         {
+          "reference": "other-model",
+          "model": "other-model",
+          "details": [
+           "openai-compatible"
+          ],
+          "context_window": null,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "not_running": false,
+          "in_use": false
+         }
+        ]
+       }
+      ],
+      "status": [],
+      "pinned": [],
+      "roles": [],
+      "roles_heading": "",
+      "searching": false,
+      "filling": false
+     }
+    }
+   },
+   {
+    "id": "$self",
+    "result": {
+     "menu": {
+      "current": "offline-fixture",
+      "in_use_name": "openai-compatible/offline-fixture",
+      "groups": [
+       {
+        "name": "openai-compatible",
+        "heading": "openai-compatible · openai-compatible at http://127.0.0.1:8000/v1",
+        "kind": "configured",
+        "label": "openai-compatible",
+        "address": "http://127.0.0.1:8000/v1",
+        "state": "listed",
+        "tone": "",
+        "line": "",
+        "rows": [
+         {
+          "reference": "offline-fixture",
+          "model": "offline-fixture",
+          "details": [
+           "openai-compatible",
+           "in use"
+          ],
+          "context_window": null,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "not_running": false,
+          "in_use": true
+         },
+         {
+          "reference": "other-model",
+          "model": "other-model",
+          "details": [
+           "openai-compatible"
+          ],
+          "context_window": null,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "not_running": false,
+          "in_use": false
+         }
+        ]
+       }
+      ],
+      "status": [],
+      "pinned": [],
+      "roles": [],
+      "roles_heading": "",
+      "searching": false,
+      "filling": false
+     },
+     "stopped": false
+    }
+   }
+  ]
+ },
+ {
+  "request": {
+   "method": "command",
+   "params": {
+    "text": "/model other-model"
+   }
+  },
+  "packets": [
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T195456Z-56905e87",
+     "seq": 16,
+     "ts_ms": 1795377296921,
+     "kind": {
+      "type": "model_changed",
+      "from": {
+       "provider": "openai-compatible",
+       "model": "offline-fixture",
+       "endpoint": "http://127.0.0.1:8000/v1"
+      },
+      "to": {
+       "provider": "openai-compatible",
+       "model": "other-model",
+       "endpoint": "http://127.0.0.1:8000/v1"
+      },
+      "by": "user"
+     }
+    }
+   },
+   {
+    "id": "$self",
+    "result": {
+     "text": "Switched to openai-compatible/other-model. The session keeps this model when you resume it.\n",
+     "continue": true,
+     "truncated": false
+    }
+   }
+  ]
+ },
+ {
+  "request": {
+   "method": "status",
+   "params": {}
+  },
+  "packets": [
+   {
+    "id": "$self",
+    "result": {
+     "protocol_version": 1,
+     "session_id": "20261122T195456Z-56905e87",
+     "workspace": "/work/project",
+     "mode": "build",
+     "model": {
+      "provider": "openai-compatible",
+      "model": "other-model"
+     },
+     "model_roles": {},
+     "approval": "remember",
+     "enforcement": {
+      "kind": "host"
+     },
+     "strict": false,
+     "limits": {
+      "max_turns": 50,
+      "max_task_duration_ms": 1800000,
+      "command_timeout_ms": 120000,
+      "max_command_timeout_ms": 600000,
+      "tool_output_max_bytes": 30720,
+      "file_read_max_lines": 2000,
+      "file_read_max_bytes": 262144,
+      "instructions_max_bytes": 32768,
+      "compact_for": "window",
+      "compact_within_task": true
+     },
+     "warnings": [],
+     "notices": [],
+     "uncertain": [],
+     "partial_tail_saved_to": null,
+     "integrations": {
+      "mcp": [],
+      "lsp": [],
+      "hooks": []
+     },
+     "busy": false
+    }
+   }
+  ]
+ },
+ {
+  "request": {
+   "method": "command",
+   "params": {
+    "text": "/auto"
+   }
+  },
+  "packets": [
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T195456Z-56905e87",
+     "seq": 17,
+     "ts_ms": 1795377296922,
+     "kind": {
+      "type": "policy_changed",
+      "revision": 1,
+      "by": "user",
+      "summary": "Switched to Auto",
+      "approval": "auto",
+      "enforcement": {
+       "kind": "host"
+      },
+      "previous": {
+       "approval": "remember",
+       "enforcement": {
+        "kind": "host"
+       }
+      }
+     }
+    }
+   },
+   {
+    "id": "$self",
+    "result": {
+     "text": "Auto: runs on this computer without asking, except before what cannot be undone, changes outside this folder or to protected files, and what reaches other computers. A program the rules do not know, such as a build script, can change anything you can.\n",
+     "continue": true,
+     "truncated": false
+    }
+   }
+  ]
+ },
+ {
+  "request": {
+   "method": "status",
+   "params": {}
+  },
+  "packets": [
+   {
+    "id": "$self",
+    "result": {
+     "protocol_version": 1,
+     "session_id": "20261122T195456Z-56905e87",
+     "workspace": "/work/project",
+     "mode": "build",
+     "model": {
+      "provider": "openai-compatible",
+      "model": "other-model"
+     },
+     "model_roles": {},
+     "approval": "auto",
+     "enforcement": {
+      "kind": "host"
+     },
+     "strict": false,
+     "limits": {
+      "max_turns": 50,
+      "max_task_duration_ms": 1800000,
+      "command_timeout_ms": 120000,
+      "max_command_timeout_ms": 600000,
+      "tool_output_max_bytes": 30720,
+      "file_read_max_lines": 2000,
+      "file_read_max_bytes": 262144,
+      "instructions_max_bytes": 32768,
+      "compact_for": "window",
+      "compact_within_task": true
+     },
+     "warnings": [],
+     "notices": [],
+     "uncertain": [],
+     "partial_tail_saved_to": null,
+     "integrations": {
+      "mcp": [],
+      "lsp": [],
+      "hooks": []
+     },
+     "busy": false
+    }
+   }
+  ]
+ },
+ {
+  "request": {
+   "method": "command",
+   "params": {
+    "text": "/sandbox"
+   }
+  },
+  "packets": [
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T195456Z-56905e87",
+     "seq": 18,
+     "ts_ms": 1795377296947,
+     "kind": {
+      "type": "policy_changed",
+      "revision": 2,
+      "by": "user",
+      "summary": "Switched to Sandbox",
+      "approval": "auto",
+      "enforcement": {
+       "kind": "os",
+       "backend": "seatbelt",
+       "fs": "workspace_write",
+       "network": true
+      },
+      "previous": {
+       "approval": "auto",
+       "enforcement": {
+        "kind": "host"
+       }
+      }
+     }
+    }
+   },
+   {
+    "id": "$self",
+    "result": {
+     "text": "Sandbox: runs without asking inside the workspace sandbox, with the network on. This includes deleting files in this folder; protected files and .git stay closed. Only MCP tools in trusted_tools run, and the browser is off.\n",
+     "continue": true,
+     "truncated": false
+    }
+   }
+  ]
+ },
+ {
+  "request": {
+   "method": "status",
+   "params": {}
+  },
+  "packets": [
+   {
+    "id": "$self",
+    "result": {
+     "protocol_version": 1,
+     "session_id": "20261122T195456Z-56905e87",
+     "workspace": "/work/project",
+     "mode": "build",
+     "model": {
+      "provider": "openai-compatible",
+      "model": "other-model"
+     },
+     "model_roles": {},
+     "approval": "auto",
+     "enforcement": {
+      "kind": "os",
+      "backend": "seatbelt",
+      "fs": "workspace_write",
+      "network": true
+     },
+     "strict": false,
+     "limits": {
+      "max_turns": 50,
+      "max_task_duration_ms": 1800000,
+      "command_timeout_ms": 120000,
+      "max_command_timeout_ms": 600000,
+      "tool_output_max_bytes": 30720,
+      "file_read_max_lines": 2000,
+      "file_read_max_bytes": 262144,
+      "instructions_max_bytes": 32768,
+      "compact_for": "window",
+      "compact_within_task": true
+     },
+     "warnings": [],
+     "notices": [],
+     "uncertain": [],
+     "partial_tail_saved_to": null,
+     "integrations": {
+      "mcp": [],
+      "lsp": [],
+      "hooks": []
+     },
+     "busy": false
+    }
+   }
+  ]
+ },
+ {
+  "request": {
+   "method": "command",
+   "params": {
+    "text": "/ask"
+   }
+  },
+  "packets": [
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T195456Z-56905e87",
+     "seq": 19,
+     "ts_ms": 1795377296949,
+     "kind": {
+      "type": "policy_changed",
+      "revision": 3,
+      "by": "user",
+      "summary": "Switched to Ask",
+      "approval": "remember",
+      "enforcement": {
+       "kind": "host"
+      },
+      "previous": {
+       "approval": "auto",
+       "enforcement": {
+        "kind": "os",
+        "backend": "seatbelt",
+        "fs": "workspace_write",
+        "network": true
+       }
+      }
+     }
+    }
+   },
+   {
+    "id": "$self",
+    "result": {
+     "text": "Ask: asks before every change or command. Commands run on this computer again, without the sandbox.\n",
+     "continue": true,
+     "truncated": false
+    }
+   }
+  ]
+ },
+ {
+  "request": {
+   "method": "status",
+   "params": {}
+  },
+  "packets": [
+   {
+    "id": "$self",
+    "result": {
+     "protocol_version": 1,
+     "session_id": "20261122T195456Z-56905e87",
+     "workspace": "/work/project",
+     "mode": "build",
+     "model": {
+      "provider": "openai-compatible",
+      "model": "other-model"
+     },
+     "model_roles": {},
+     "approval": "remember",
+     "enforcement": {
+      "kind": "host"
+     },
+     "strict": false,
+     "limits": {
+      "max_turns": 50,
+      "max_task_duration_ms": 1800000,
+      "command_timeout_ms": 120000,
+      "max_command_timeout_ms": 600000,
+      "tool_output_max_bytes": 30720,
+      "file_read_max_lines": 2000,
+      "file_read_max_bytes": 262144,
+      "instructions_max_bytes": 32768,
+      "compact_for": "window",
+      "compact_within_task": true
+     },
+     "warnings": [],
+     "notices": [],
+     "uncertain": [],
+     "partial_tail_saved_to": null,
+     "integrations": {
+      "mcp": [],
+      "lsp": [],
+      "hooks": []
+     },
+     "busy": false
+    }
+   }
+  ]
+ },
+ {
+  "request": {
+   "method": "command",
+   "params": {
+    "text": "/connect"
+   }
+  },
+  "packets": [
+   {
+    "id": "$self",
+    "result": {
+     "text": "/connect needs the full-screen terminal. To connect a service, run gearfifth connect in a terminal.\n",
+     "continue": true,
+     "truncated": false
+    }
+   }
+  ]
+ },
+ {
+  "request": {
+   "method": "mode",
+   "params": {
+    "mode": "plan"
+   }
+  },
+  "packets": [
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T195456Z-56905e87",
+     "seq": 20,
+     "ts_ms": 1795377296958,
+     "kind": {
+      "type": "mode_changed",
+      "from": "build",
+      "to": "plan",
+      "by": "user"
+     }
+    }
+   },
+   {
+    "id": "$self",
+    "result": {
+     "protocol_version": 1,
+     "session_id": "20261122T195456Z-56905e87",
+     "workspace": "/work/project",
+     "mode": "plan",
+     "model": {
+      "provider": "openai-compatible",
+      "model": "other-model"
+     },
+     "model_roles": {},
+     "approval": "remember",
+     "enforcement": {
+      "kind": "host"
+     },
+     "strict": false,
+     "limits": {
+      "max_turns": 50,
+      "max_task_duration_ms": 1800000,
+      "command_timeout_ms": 120000,
+      "max_command_timeout_ms": 600000,
+      "tool_output_max_bytes": 30720,
+      "file_read_max_lines": 2000,
+      "file_read_max_bytes": 262144,
+      "instructions_max_bytes": 32768,
+      "compact_for": "window",
+      "compact_within_task": true
+     },
+     "warnings": [],
+     "notices": [],
+     "uncertain": [],
+     "partial_tail_saved_to": null,
+     "integrations": {
+      "mcp": [],
+      "lsp": [],
+      "hooks": []
+     },
+     "busy": false
+    }
+   }
+  ]
+ }
+]

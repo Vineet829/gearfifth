@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src {{CSP}}; script-src 'nonce-{{NONCE}}';"
+    />
+    <link rel="stylesheet" href="{{STYLE}}" />
+    <title>Gear Fifth</title>
+  </head>
+  <body>
+    <header>
+      <strong>Gear Fifth</strong><span id="workspace">Opening workspace…</span>
+    </header>
+    <details id="work">
+      <summary>Work <span class="hint">Plan, changes, teams, files and details</span></summary>
+      <div class="work-toolbar">
+        <label
+          ><span class="sr-only">Work view</span
+          ><select id="work-view" disabled>
+            <option value="plan">Plan</option>
+            <option value="changes">Changes</option>
+            <option value="teams">Teams</option>
+            <option value="artifacts">Artifacts</option>
+            <option value="details">Details</option>
+          </select></label
+        >
+        <button id="work-refresh" type="button" disabled>Refresh</button>
+      </div>
+      <div id="team-actions" class="work-toolbar" hidden>
+        <select id="team-select" aria-label="Staged team" disabled></select>
+        <button id="team-apply" type="button" disabled>Apply proposal</button>
+        <span id="team-hint" class="hint"></span>
+      </div>
+      <div id="artifact-actions" class="work-toolbar" hidden>
+        <input id="artifact-path" type="text" list="artifact-files"
+          aria-label="Workspace file path" placeholder="Choose or type a workspace file path" />
+        <datalist id="artifact-files"></datalist>
+        <button id="artifact-open" type="button" disabled>Preview</button>
+        <button id="artifact-next" type="button" disabled>Next page</button>
+        <span class="hint">Local preview · no model request</span>
+      </div>
+      <div id="detail-actions" class="work-toolbar" hidden>
+        <select id="detail-select" aria-label="Saved tool output" disabled></select>
+        <button id="detail-open" type="button" disabled>Open output</button>
+        <button id="detail-next" type="button" disabled>Next page</button>
+        <button id="detail-older" type="button" disabled>Older records</button>
+        <span class="hint">Saved evidence · no model request</span>
+      </div>
+      <pre id="work-content" role="status">
+Open after the session connects.</pre
+      >
+    </details>
+    <main
+      id="transcript"
+      role="log"
+      aria-label="Conversation"
+      aria-live="polite"
+    >
+      <p class="hint">
+        Describe what you want to do. Gear Fifth will ask before actions that need
+        approval.
+      </p>
+    </main>
+    <section id="approval" hidden aria-label="Action approval">
+      <strong>Review action</strong>
+      <p id="approval-summary"></p>
+      <p id="approval-notes" hidden></p>
+      <p id="approval-ignored" role="alert" hidden></p>
+      <details>
+        <summary>Exact action details</summary>
+        <pre id="approval-details"></pre>
+      </details>
+      <div class="actions">
+        <button id="deny">No</button
+        ><button id="approve">Yes</button>
+      </div>
+    </section>
+    <form id="composer">
+      <textarea
+        id="input"
+        rows="4"
+        placeholder="What would you like to do?"
+        aria-label="Message Gear Fifth"
+      ></textarea>
+      <div class="toolbar">
+        <label
+          ><span class="sr-only">Mode</span
+          ><select id="mode" disabled>
+            <option value="plan">Plan</option>
+            <option value="build">Build</option>
+            <option value="tdd">TDD</option>
+          </select></label
+        ><label
+          ><span class="sr-only">Permissions</span
+          ><select id="approval-mode" disabled>
+            <option
+              value="ask"
+              title="Asks before every change or command"
+            >
+              Ask
+            </option>
+            <option
+              value="auto"
+              title="Runs on this computer; asks only before destructive actions"
+            >
+              Auto
+            </option>
+            <option
+              value="sandbox"
+              title="Never asks; commands run in the OS sandbox, which can change only this folder"
+            >
+              Sandbox
+            </option>
+          </select></label
+        >
+        <span class="hint">Tab mode · Shift+Enter newline</span>
+        <button id="stop" type="button" disabled>Stop</button
+        ><button id="send" type="submit" disabled>Send</button>
+      </div>
+    </form>
+    <footer id="status" role="status">
+      Connecting to the local Python backend…
+    </footer>
+    <script nonce="{{NONCE}}" src="{{WORK_SCRIPT}}"></script>
+    <script nonce="{{NONCE}}" src="{{SCRIPT}}"></script>
+  </body>
+</html>

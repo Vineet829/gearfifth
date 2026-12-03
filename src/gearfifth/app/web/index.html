@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gear Fifth</title>
+<link rel="stylesheet" href="app.css">
+<script src="qwebchannel.js"></script>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar"></aside>
+  <main id="main">
+    <header id="topbar"></header>
+    <section id="thread" class="scroll"><div class="column" id="column"></div></section>
+    <section id="start" hidden></section>
+    <div id="dock"></div>
+  </main>
+</div>
+<div id="toast" class="away" role="status" aria-live="polite"></div>
+<div id="zoom-note" class="away" role="status" aria-live="polite"></div>
+</body>
+</html>

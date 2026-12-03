@@ -1,0 +1,174 @@
+[
+ {
+  "request": {
+   "method": "open",
+   "params": {
+    "workspace": "/work/project",
+    "session_id": "20261122T004557Z-5624fee4"
+   }
+  },
+  "packets": [
+   {
+    "id": "$self",
+    "result": {
+     "protocol_version": 1,
+     "session_id": "20261122T004557Z-5624fee4",
+     "workspace": "/work/project",
+     "mode": "plan",
+     "model": {
+      "provider": "openai-compatible",
+      "model": "other-model"
+     },
+     "model_roles": {},
+     "approval": "remember",
+     "enforcement": {
+      "kind": "host"
+     },
+     "strict": false,
+     "limits": {
+      "max_turns": 50,
+      "max_task_duration_ms": 1800000,
+      "command_timeout_ms": 120000,
+      "max_command_timeout_ms": 600000,
+      "tool_output_max_bytes": 30720,
+      "file_read_max_lines": 2000,
+      "file_read_max_bytes": 262144,
+      "instructions_max_bytes": 32768,
+      "compact_for": "window",
+      "compact_within_task": true
+     },
+     "warnings": [],
+     "uncertain": [],
+     "partial_tail_saved_to": null,
+     "integrations": {
+      "mcp": [],
+      "lsp": [],
+      "hooks": []
+     },
+     "busy": false
+    }
+   }
+  ]
+ },
+ {
+  "request": {
+   "method": "history",
+   "params": {}
+  },
+  "packets": [
+   {
+    "id": "$self",
+    "result": {
+     "items": [
+      {
+       "seq": 2,
+       "role": "user",
+       "text": "Change value.txt to new"
+      },
+      {
+       "seq": 6,
+       "role": "tool",
+       "text": "Tool call_0: success"
+      },
+      {
+       "seq": 13,
+       "role": "tool",
+       "text": "Tool g5_call_1: success"
+      },
+      {
+       "seq": 14,
+       "role": "assistant",
+       "text": "## Changed\n\nThe file `value.txt` now holds **new**. Check it with:\n\n```python\nfrom pathlib import Path\n\nprint(Path('value.txt').read_text())\n```\n\n- one edit, approved once\n- no commands ran\n"
+      }
+     ],
+     "truncated": false,
+     "total_visible": 4
+    }
+   }
+  ]
+ },
+ {
+  "request": {
+   "method": "command",
+   "params": {
+    "text": "/mode"
+   }
+  },
+  "packets": [
+   {
+    "id": "$self",
+    "result": {
+     "text": "Current mode: plan (Explore & plan). Choose with /mode plan, /mode build or /mode tdd.\n",
+     "continue": true,
+     "truncated": false
+    }
+   }
+  ]
+ },
+ {
+  "request": {
+   "method": "inspect",
+   "params": {
+    "view": "details",
+    "event_seq": 6
+   }
+  },
+  "packets": [
+   {
+    "id": "$self",
+    "result": {
+     "view": "details",
+     "data": {
+      "session_id": "20261122T004557Z-5624fee4",
+      "notice": "Saved tool evidence. Inspecting it makes no model request and does not reread files.",
+      "record": {
+       "event_seq": 6,
+       "call_id": "call_0",
+       "tool": "read",
+       "status": "success",
+       "bytes": 27,
+       "capture_truncated": false
+      },
+      "text": "value.txt (1 lines)\n1: old\n",
+      "offset": 0,
+      "next_offset": null,
+      "action": "Read value.txt"
+     }
+    }
+   }
+  ]
+ },
+ {
+  "request": {
+   "method": "inspect",
+   "params": {
+    "view": "details",
+    "event_seq": 13
+   }
+  },
+  "packets": [
+   {
+    "id": "$self",
+    "result": {
+     "view": "details",
+     "data": {
+      "session_id": "20261122T004557Z-5624fee4",
+      "notice": "Saved tool evidence. Inspecting it makes no model request and does not reread files.",
+      "record": {
+       "event_seq": 13,
+       "call_id": "g5_call_1",
+       "tool": "edit",
+       "status": "success",
+       "bytes": 17,
+       "capture_truncated": false
+      },
+      "text": "Updated value.txt",
+      "offset": 0,
+      "next_offset": null,
+      "action": "Edit value.txt\n--- value.txt\n+++ value.txt\n@@ -1 +1 @@\n-old\n+new\n"
+     }
+    }
+   }
+  ]
+ }
+]

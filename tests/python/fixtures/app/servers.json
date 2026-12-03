@@ -1,0 +1,997 @@
+[
+ {
+  "request": {
+   "method": "open",
+   "params": {
+    "workspace": "/work/project",
+    "mode": "build"
+   }
+  },
+  "packets": [
+   {
+    "event": {
+     "v": 1,
+     "session": "20261122T004600Z-9d95d849",
+     "seq": 1,
+     "ts_ms": 1795308360211,
+     "kind": {
+      "type": "session_started",
+      "workspace": "/work/project",
+      "model": {
+       "provider": "vllm",
+       "model": "coder-30b",
+       "endpoint": "http://127.0.0.1:8001/v1"
+      },
+      "mode": "build",
+      "approval": "remember",
+      "enforcement": {
+       "kind": "host"
+      },
+      "strict": false,
+      "limits": {
+       "max_turns": 50,
+       "max_task_duration_ms": 1800000,
+       "command_timeout_ms": 120000,
+       "max_command_timeout_ms": 600000,
+       "tool_output_max_bytes": 30720,
+       "file_read_max_lines": 2000,
+       "file_read_max_bytes": 262144,
+       "instructions_max_bytes": 32768,
+       "compact_for": "window",
+       "compact_within_task": true
+      },
+      "instructions": [],
+      "gearfifth_version": "0.3.0"
+     }
+    }
+   },
+   {
+    "id": "$self",
+    "result": {
+     "protocol_version": 1,
+     "session_id": "20261122T004600Z-9d95d849",
+     "workspace": "/work/project",
+     "mode": "build",
+     "model": {
+      "provider": "vllm",
+      "model": "coder-30b"
+     },
+     "model_roles": {
+      "subagent": {
+       "model": "vllm/coder-7b",
+       "effort": "low"
+      },
+      "reviewer": {
+       "model": "lmstudio/qwen2.5-14b-instruct"
+      }
+     },
+     "approval": "remember",
+     "enforcement": {
+      "kind": "host"
+     },
+     "strict": false,
+     "limits": {
+      "max_turns": 50,
+      "max_task_duration_ms": 1800000,
+      "command_timeout_ms": 120000,
+      "max_command_timeout_ms": 600000,
+      "tool_output_max_bytes": 30720,
+      "file_read_max_lines": 2000,
+      "file_read_max_bytes": 262144,
+      "instructions_max_bytes": 32768,
+      "compact_for": "window",
+      "compact_within_task": true
+     },
+     "warnings": [],
+     "uncertain": [],
+     "partial_tail_saved_to": null,
+     "integrations": {
+      "mcp": [],
+      "lsp": [],
+      "hooks": []
+     },
+     "busy": false
+    }
+   }
+  ]
+ },
+ {
+  "request": {
+   "method": "history",
+   "params": {}
+  },
+  "packets": [
+   {
+    "id": "$self",
+    "result": {
+     "items": [],
+     "truncated": false,
+     "total_visible": 0
+    }
+   }
+  ]
+ },
+ {
+  "request": {
+   "method": "command",
+   "params": {
+    "text": "/mode"
+   }
+  },
+  "packets": [
+   {
+    "id": "$self",
+    "result": {
+     "text": "Current mode: build (Edit & execute). Choose with /mode plan, /mode build or /mode tdd.\n",
+     "continue": true,
+     "truncated": false
+    }
+   }
+  ]
+ },
+ {
+  "request": {
+   "method": "models",
+   "params": {}
+  },
+  "packets": [
+   {
+    "event": {
+     "type": "model_menu",
+     "menu": {
+      "current": "vllm/coder-30b",
+      "in_use_name": "vllm/coder-30b",
+      "groups": [
+       {
+        "name": "vllm",
+        "heading": "vllm · vLLM at http://127.0.0.1:8001/v1",
+        "kind": "configured",
+        "label": "vLLM",
+        "address": "http://127.0.0.1:8001/v1",
+        "state": "asking",
+        "tone": "muted",
+        "line": "Asking vllm for its models…",
+        "rows": [
+         {
+          "reference": "vllm/coder-30b",
+          "model": "coder-30b",
+          "details": [
+           "vLLM",
+           "in use"
+          ],
+          "context_window": null,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "in_use": true
+         }
+        ]
+       },
+       {
+        "name": "lmstudio",
+        "heading": "lmstudio · LM Studio at http://127.0.0.1:1234/v1",
+        "kind": "configured",
+        "label": "LM Studio",
+        "address": "http://127.0.0.1:1234/v1",
+        "state": "asking",
+        "tone": "muted",
+        "line": "Asking lmstudio for its models…",
+        "rows": []
+       },
+       {
+        "name": "office",
+        "heading": "office · office at http://127.0.0.1:9/v1",
+        "kind": "configured",
+        "label": "office",
+        "address": "http://127.0.0.1:9/v1",
+        "state": "asking",
+        "tone": "muted",
+        "line": "Asking office for its models…",
+        "rows": []
+       }
+      ],
+      "status": [
+       {
+        "tone": "muted",
+        "text": "Asking vllm for its models…",
+        "source": "vllm"
+       },
+       {
+        "tone": "muted",
+        "text": "Asking lmstudio for its models…",
+        "source": "lmstudio"
+       },
+       {
+        "tone": "muted",
+        "text": "Asking office for its models…",
+        "source": "office"
+       },
+       {
+        "tone": "muted",
+        "text": "Looking for model servers running on this computer…",
+        "source": ""
+       }
+      ],
+      "pinned": [],
+      "roles": [
+       {
+        "role": "subagent",
+        "model": "vllm/coder-7b",
+        "effort": "low"
+       },
+       {
+        "role": "reviewer",
+        "model": "lmstudio/qwen2.5-14b-instruct",
+        "effort": ""
+       }
+      ],
+      "roles_heading": "Roles · choosing a model ends them for this session",
+      "searching": true,
+      "filling": true
+     }
+    }
+   },
+   {
+    "event": {
+     "type": "model_menu",
+     "menu": {
+      "current": "vllm/coder-30b",
+      "in_use_name": "vllm/coder-30b",
+      "groups": [
+       {
+        "name": "vllm",
+        "heading": "vllm · vLLM at http://127.0.0.1:8001/v1",
+        "kind": "configured",
+        "label": "vLLM",
+        "address": "http://127.0.0.1:8001/v1",
+        "state": "asking",
+        "tone": "muted",
+        "line": "Asking vllm for its models…",
+        "rows": [
+         {
+          "reference": "vllm/coder-30b",
+          "model": "coder-30b",
+          "details": [
+           "vLLM",
+           "in use"
+          ],
+          "context_window": null,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "in_use": true
+         }
+        ]
+       },
+       {
+        "name": "lmstudio",
+        "heading": "lmstudio · LM Studio at http://127.0.0.1:1234/v1",
+        "kind": "configured",
+        "label": "LM Studio",
+        "address": "http://127.0.0.1:1234/v1",
+        "state": "asking",
+        "tone": "muted",
+        "line": "Asking lmstudio for its models…",
+        "rows": []
+       },
+       {
+        "name": "office",
+        "heading": "office · office at http://127.0.0.1:9/v1",
+        "kind": "configured",
+        "label": "office",
+        "address": "http://127.0.0.1:9/v1",
+        "state": "failed",
+        "tone": "warning",
+        "line": "office: could not list models at http://127.0.0.1:9/v1 (ConnectError); is the model server running?",
+        "rows": []
+       }
+      ],
+      "status": [
+       {
+        "tone": "muted",
+        "text": "Asking vllm for its models…",
+        "source": "vllm"
+       },
+       {
+        "tone": "muted",
+        "text": "Asking lmstudio for its models…",
+        "source": "lmstudio"
+       },
+       {
+        "tone": "warning",
+        "text": "office: could not list models at http://127.0.0.1:9/v1 (ConnectError); is the model server running?",
+        "source": "office"
+       },
+       {
+        "tone": "muted",
+        "text": "Looking for model servers running on this computer…",
+        "source": ""
+       }
+      ],
+      "pinned": [],
+      "roles": [
+       {
+        "role": "subagent",
+        "model": "vllm/coder-7b",
+        "effort": "low"
+       },
+       {
+        "role": "reviewer",
+        "model": "lmstudio/qwen2.5-14b-instruct",
+        "effort": ""
+       }
+      ],
+      "roles_heading": "Roles · choosing a model ends them for this session",
+      "searching": true,
+      "filling": true
+     }
+    }
+   },
+   {
+    "event": {
+     "type": "model_menu",
+     "menu": {
+      "current": "vllm/coder-30b",
+      "in_use_name": "vllm/coder-30b",
+      "groups": [
+       {
+        "name": "vllm",
+        "heading": "vllm · vLLM at http://127.0.0.1:8001/v1",
+        "kind": "configured",
+        "label": "vLLM",
+        "address": "http://127.0.0.1:8001/v1",
+        "state": "listed",
+        "tone": "",
+        "line": "",
+        "rows": [
+         {
+          "reference": "vllm/coder-30b",
+          "model": "coder-30b",
+          "details": [
+           "vLLM",
+           "64K context",
+           "in use"
+          ],
+          "context_window": 65536,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "in_use": true
+         },
+         {
+          "reference": "vllm/coder-7b",
+          "model": "coder-7b",
+          "details": [
+           "vLLM",
+           "32K context"
+          ],
+          "context_window": 32768,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "in_use": false
+         }
+        ]
+       },
+       {
+        "name": "lmstudio",
+        "heading": "lmstudio · LM Studio at http://127.0.0.1:1234/v1",
+        "kind": "configured",
+        "label": "LM Studio",
+        "address": "http://127.0.0.1:1234/v1",
+        "state": "asking",
+        "tone": "muted",
+        "line": "Asking lmstudio for its models…",
+        "rows": []
+       },
+       {
+        "name": "office",
+        "heading": "office · office at http://127.0.0.1:9/v1",
+        "kind": "configured",
+        "label": "office",
+        "address": "http://127.0.0.1:9/v1",
+        "state": "failed",
+        "tone": "warning",
+        "line": "office: could not list models at http://127.0.0.1:9/v1 (ConnectError); is the model server running?",
+        "rows": []
+       },
+       {
+        "name": "ollama",
+        "heading": "ollama · Ollama at http://127.0.0.1:11434/v1 · running here, not set up yet",
+        "kind": "found",
+        "label": "Ollama",
+        "address": "http://127.0.0.1:11434/v1",
+        "state": "asking",
+        "tone": "muted",
+        "line": "Asking ollama for its models…",
+        "rows": []
+       }
+      ],
+      "status": [
+       {
+        "tone": "muted",
+        "text": "Asking lmstudio for its models…",
+        "source": "lmstudio"
+       },
+       {
+        "tone": "warning",
+        "text": "office: could not list models at http://127.0.0.1:9/v1 (ConnectError); is the model server running?",
+        "source": "office"
+       },
+       {
+        "tone": "muted",
+        "text": "Asking ollama for its models…",
+        "source": "ollama"
+       }
+      ],
+      "pinned": [
+       {
+        "text": "llama.cpp server is installed but not running. Start it with: llama-server -m MODEL.gguf",
+        "command": "llama-server -m MODEL.gguf"
+       }
+      ],
+      "roles": [
+       {
+        "role": "subagent",
+        "model": "vllm/coder-7b",
+        "effort": "low"
+       },
+       {
+        "role": "reviewer",
+        "model": "lmstudio/qwen2.5-14b-instruct",
+        "effort": ""
+       }
+      ],
+      "roles_heading": "Roles · choosing a model ends them for this session",
+      "searching": false,
+      "filling": true
+     }
+    }
+   },
+   {
+    "event": {
+     "type": "model_menu",
+     "menu": {
+      "current": "vllm/coder-30b",
+      "in_use_name": "vllm/coder-30b",
+      "groups": [
+       {
+        "name": "vllm",
+        "heading": "vllm · vLLM at http://127.0.0.1:8001/v1",
+        "kind": "configured",
+        "label": "vLLM",
+        "address": "http://127.0.0.1:8001/v1",
+        "state": "listed",
+        "tone": "",
+        "line": "",
+        "rows": [
+         {
+          "reference": "vllm/coder-30b",
+          "model": "coder-30b",
+          "details": [
+           "64K context",
+           "in use"
+          ],
+          "context_window": 65536,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "in_use": true
+         },
+         {
+          "reference": "vllm/coder-7b",
+          "model": "coder-7b",
+          "details": [
+           "32K context"
+          ],
+          "context_window": 32768,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "in_use": false
+         }
+        ]
+       },
+       {
+        "name": "lmstudio",
+        "heading": "lmstudio · LM Studio at http://127.0.0.1:1234/v1",
+        "kind": "configured",
+        "label": "LM Studio",
+        "address": "http://127.0.0.1:1234/v1",
+        "state": "listed",
+        "tone": "",
+        "line": "",
+        "rows": [
+         {
+          "reference": "lmstudio/llama-3.1-8b-instruct",
+          "model": "llama-3.1-8b-instruct",
+          "details": [],
+          "context_window": null,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "in_use": false
+         },
+         {
+          "reference": "lmstudio/mistral-small-24b",
+          "model": "mistral-small-24b",
+          "details": [],
+          "context_window": null,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "in_use": false
+         },
+         {
+          "reference": "lmstudio/qwen2.5-14b-instruct",
+          "model": "qwen2.5-14b-instruct",
+          "details": [],
+          "context_window": null,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "in_use": false
+         }
+        ]
+       },
+       {
+        "name": "office",
+        "heading": "office · office at http://127.0.0.1:9/v1",
+        "kind": "configured",
+        "label": "office",
+        "address": "http://127.0.0.1:9/v1",
+        "state": "failed",
+        "tone": "warning",
+        "line": "office: could not list models at http://127.0.0.1:9/v1 (ConnectError); is the model server running?",
+        "rows": []
+       },
+       {
+        "name": "ollama",
+        "heading": "ollama · Ollama at http://127.0.0.1:11434/v1 · running here, not set up yet",
+        "kind": "found",
+        "label": "Ollama",
+        "address": "http://127.0.0.1:11434/v1",
+        "state": "asking",
+        "tone": "muted",
+        "line": "Asking ollama for its models…",
+        "rows": []
+       }
+      ],
+      "status": [
+       {
+        "tone": "warning",
+        "text": "office: could not list models at http://127.0.0.1:9/v1 (ConnectError); is the model server running?",
+        "source": "office"
+       },
+       {
+        "tone": "muted",
+        "text": "Asking ollama for its models…",
+        "source": "ollama"
+       }
+      ],
+      "pinned": [
+       {
+        "text": "llama.cpp server is installed but not running. Start it with: llama-server -m MODEL.gguf",
+        "command": "llama-server -m MODEL.gguf"
+       }
+      ],
+      "roles": [
+       {
+        "role": "subagent",
+        "model": "vllm/coder-7b",
+        "effort": "low"
+       },
+       {
+        "role": "reviewer",
+        "model": "lmstudio/qwen2.5-14b-instruct",
+        "effort": ""
+       }
+      ],
+      "roles_heading": "Roles · choosing a model ends them for this session",
+      "searching": false,
+      "filling": true
+     }
+    }
+   },
+   {
+    "event": {
+     "type": "model_menu",
+     "menu": {
+      "current": "vllm/coder-30b",
+      "in_use_name": "vllm/coder-30b",
+      "groups": [
+       {
+        "name": "vllm",
+        "heading": "vllm · vLLM at http://127.0.0.1:8001/v1",
+        "kind": "configured",
+        "label": "vLLM",
+        "address": "http://127.0.0.1:8001/v1",
+        "state": "listed",
+        "tone": "",
+        "line": "",
+        "rows": [
+         {
+          "reference": "vllm/coder-30b",
+          "model": "coder-30b",
+          "details": [
+           "64K context",
+           "in use"
+          ],
+          "context_window": 65536,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "in_use": true
+         },
+         {
+          "reference": "vllm/coder-7b",
+          "model": "coder-7b",
+          "details": [
+           "32K context"
+          ],
+          "context_window": 32768,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "in_use": false
+         }
+        ]
+       },
+       {
+        "name": "lmstudio",
+        "heading": "lmstudio · LM Studio at http://127.0.0.1:1234/v1",
+        "kind": "configured",
+        "label": "LM Studio",
+        "address": "http://127.0.0.1:1234/v1",
+        "state": "listed",
+        "tone": "",
+        "line": "",
+        "rows": [
+         {
+          "reference": "lmstudio/llama-3.1-8b-instruct",
+          "model": "llama-3.1-8b-instruct",
+          "details": [],
+          "context_window": null,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "in_use": false
+         },
+         {
+          "reference": "lmstudio/mistral-small-24b",
+          "model": "mistral-small-24b",
+          "details": [],
+          "context_window": null,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "in_use": false
+         },
+         {
+          "reference": "lmstudio/qwen2.5-14b-instruct",
+          "model": "qwen2.5-14b-instruct",
+          "details": [],
+          "context_window": null,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "in_use": false
+         }
+        ]
+       },
+       {
+        "name": "office",
+        "heading": "office · office at http://127.0.0.1:9/v1",
+        "kind": "configured",
+        "label": "office",
+        "address": "http://127.0.0.1:9/v1",
+        "state": "failed",
+        "tone": "warning",
+        "line": "office: could not list models at http://127.0.0.1:9/v1 (ConnectError); is the model server running?",
+        "rows": []
+       },
+       {
+        "name": "ollama",
+        "heading": "ollama · Ollama at http://127.0.0.1:11434/v1 · running here, not set up yet",
+        "kind": "found",
+        "label": "Ollama",
+        "address": "http://127.0.0.1:11434/v1",
+        "state": "listed",
+        "tone": "",
+        "line": "",
+        "rows": [
+         {
+          "reference": "ollama/qwen3:8b",
+          "model": "qwen3:8b",
+          "details": [
+           "40K context",
+           "loaded, 48% on the CPU"
+          ],
+          "context_window": 40960,
+          "memory": "loaded, 48% on the CPU",
+          "loaded": true,
+          "loading": false,
+          "cpu_share": 48,
+          "chat_only": false,
+          "in_use": false
+         },
+         {
+          "reference": "ollama/gemma3:12b",
+          "model": "gemma3:12b",
+          "details": [],
+          "context_window": null,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "in_use": false
+         },
+         {
+          "reference": "ollama/llama3.2:3b",
+          "model": "llama3.2:3b",
+          "details": [],
+          "context_window": null,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "in_use": false
+         }
+        ]
+       }
+      ],
+      "status": [
+       {
+        "tone": "warning",
+        "text": "office: could not list models at http://127.0.0.1:9/v1 (ConnectError); is the model server running?",
+        "source": "office"
+       }
+      ],
+      "pinned": [
+       {
+        "text": "llama.cpp server is installed but not running. Start it with: llama-server -m MODEL.gguf",
+        "command": "llama-server -m MODEL.gguf"
+       }
+      ],
+      "roles": [
+       {
+        "role": "subagent",
+        "model": "vllm/coder-7b",
+        "effort": "low"
+       },
+       {
+        "role": "reviewer",
+        "model": "lmstudio/qwen2.5-14b-instruct",
+        "effort": ""
+       }
+      ],
+      "roles_heading": "Roles · choosing a model ends them for this session",
+      "searching": false,
+      "filling": false
+     }
+    }
+   },
+   {
+    "id": "$self",
+    "result": {
+     "menu": {
+      "current": "vllm/coder-30b",
+      "in_use_name": "vllm/coder-30b",
+      "groups": [
+       {
+        "name": "vllm",
+        "heading": "vllm · vLLM at http://127.0.0.1:8001/v1",
+        "kind": "configured",
+        "label": "vLLM",
+        "address": "http://127.0.0.1:8001/v1",
+        "state": "listed",
+        "tone": "",
+        "line": "",
+        "rows": [
+         {
+          "reference": "vllm/coder-30b",
+          "model": "coder-30b",
+          "details": [
+           "64K context",
+           "in use"
+          ],
+          "context_window": 65536,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "in_use": true
+         },
+         {
+          "reference": "vllm/coder-7b",
+          "model": "coder-7b",
+          "details": [
+           "32K context"
+          ],
+          "context_window": 32768,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "in_use": false
+         }
+        ]
+       },
+       {
+        "name": "lmstudio",
+        "heading": "lmstudio · LM Studio at http://127.0.0.1:1234/v1",
+        "kind": "configured",
+        "label": "LM Studio",
+        "address": "http://127.0.0.1:1234/v1",
+        "state": "listed",
+        "tone": "",
+        "line": "",
+        "rows": [
+         {
+          "reference": "lmstudio/llama-3.1-8b-instruct",
+          "model": "llama-3.1-8b-instruct",
+          "details": [],
+          "context_window": null,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "in_use": false
+         },
+         {
+          "reference": "lmstudio/mistral-small-24b",
+          "model": "mistral-small-24b",
+          "details": [],
+          "context_window": null,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "in_use": false
+         },
+         {
+          "reference": "lmstudio/qwen2.5-14b-instruct",
+          "model": "qwen2.5-14b-instruct",
+          "details": [],
+          "context_window": null,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "in_use": false
+         }
+        ]
+       },
+       {
+        "name": "office",
+        "heading": "office · office at http://127.0.0.1:9/v1",
+        "kind": "configured",
+        "label": "office",
+        "address": "http://127.0.0.1:9/v1",
+        "state": "failed",
+        "tone": "warning",
+        "line": "office: could not list models at http://127.0.0.1:9/v1 (ConnectError); is the model server running?",
+        "rows": []
+       },
+       {
+        "name": "ollama",
+        "heading": "ollama · Ollama at http://127.0.0.1:11434/v1 · running here, not set up yet",
+        "kind": "found",
+        "label": "Ollama",
+        "address": "http://127.0.0.1:11434/v1",
+        "state": "listed",
+        "tone": "",
+        "line": "",
+        "rows": [
+         {
+          "reference": "ollama/qwen3:8b",
+          "model": "qwen3:8b",
+          "details": [
+           "40K context",
+           "loaded, 48% on the CPU"
+          ],
+          "context_window": 40960,
+          "memory": "loaded, 48% on the CPU",
+          "loaded": true,
+          "loading": false,
+          "cpu_share": 48,
+          "chat_only": false,
+          "in_use": false
+         },
+         {
+          "reference": "ollama/gemma3:12b",
+          "model": "gemma3:12b",
+          "details": [],
+          "context_window": null,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "in_use": false
+         },
+         {
+          "reference": "ollama/llama3.2:3b",
+          "model": "llama3.2:3b",
+          "details": [],
+          "context_window": null,
+          "memory": "",
+          "loaded": false,
+          "loading": false,
+          "cpu_share": null,
+          "chat_only": false,
+          "in_use": false
+         }
+        ]
+       }
+      ],
+      "status": [
+       {
+        "tone": "warning",
+        "text": "office: could not list models at http://127.0.0.1:9/v1 (ConnectError); is the model server running?",
+        "source": "office"
+       }
+      ],
+      "pinned": [
+       {
+        "text": "llama.cpp server is installed but not running. Start it with: llama-server -m MODEL.gguf",
+        "command": "llama-server -m MODEL.gguf"
+       }
+      ],
+      "roles": [
+       {
+        "role": "subagent",
+        "model": "vllm/coder-7b",
+        "effort": "low"
+       },
+       {
+        "role": "reviewer",
+        "model": "lmstudio/qwen2.5-14b-instruct",
+        "effort": ""
+       }
+      ],
+      "roles_heading": "Roles · choosing a model ends them for this session",
+      "searching": false,
+      "filling": false
+     },
+     "stopped": false
+    }
+   }
+  ]
+ }
+]
