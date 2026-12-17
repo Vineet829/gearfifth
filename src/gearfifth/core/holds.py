@@ -39,6 +39,7 @@ GATE_KINDS = (
     "change_file",
     "change_folder",
     "fails",
+    "consecutive_fails",
     "before_end",
     "budget_time",
     "budget_steps",
@@ -57,7 +58,13 @@ CHECKER_KINDS = (
 RULE_KINDS = GATE_KINDS + CHECKER_KINDS
 ACTIONS = ("hold", "tell", "note")
 # Kinds whose value is a positive count or number of milliseconds, and its default.
-VALUES = {"fails": 2, "budget_time": None, "budget_steps": None, "budget_calls": None}
+VALUES = {
+    "fails": 2,
+    "consecutive_fails": 3,
+    "budget_time": None,
+    "budget_steps": None,
+    "budget_calls": None,
+}
 NOT_HELD = ["subagents", "background commands"]
 HELD_NOTICE = "This session was held when it was saved; it is not held now."
 # The newest steps a task keeps for the checkers (Counts.facts).
@@ -194,6 +201,7 @@ class HoldGate:
         self._ask_start: float | None = None
         self._calls = 0
         self._failures: dict[str, int] = {}
+        self._streaks: dict[tuple, int] = {}
         self._read: set[str] = set()
         self._changed: set[str] = set()
         self._facts: list[StepFact] = []
@@ -240,6 +248,8 @@ class HoldGate:
         again unchanged keeps whether it already held."""
         normalized = normalize_rules(rules)
         kept = {_signature(rule) for rule in normalized}
+        enabled = {_signature(r) for r in normalized if r["on"]}
+        self._streaks = {key: n for key, n in self._streaks.items() if key in enabled}
         self._spent &= kept
         self._fired &= kept
         self.rules, self.revision = normalized, self.revision + 1
@@ -263,6 +273,7 @@ class HoldGate:
         self._task_start, self._held_s, self._asked_s = self._clock(), 0.0, 0.0
         self._hold_start = self._ask_start = None
         self._calls, self._failures = 0, {}
+        self._streaks.clear()
         self._read, self._changed = set(), set()
         self._fired, self._actions, self._facts = set(), {}, []
 
@@ -341,6 +352,14 @@ class HoldGate:
         command = _command(action)
         if command is not None:
             self.commands.add(command)
+            for rule in self.rules:
+                if (
+                    rule["on"]
+                    and rule["kind"] == "consecutive_fails"
+                    and command == " ".join(rule["subject"].split())
+                ):
+                    key = _signature(rule)
+                    self._streaks[key] = self._streaks.get(key, 0) + 1 if status == "failed" else 0
         for target in action.get("targets") or []:
             if target.get("path"):
                 path = os.path.normpath(str(target["path"]))
@@ -480,6 +499,11 @@ class HoldGate:
             for path in _changes(action):
                 if path == place if kind == "change_file" else _inside(path, place):
                     return ""
+            return None
+        if kind == "consecutive_fails":
+            if self._streaks.get(key, 0) >= value:
+                self._streaks[key] = 0
+                return ""
             return None
         if kind == "fails":
             failures = "tests" if not subject.strip() else " ".join(subject.split())

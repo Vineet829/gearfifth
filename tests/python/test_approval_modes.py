@@ -136,6 +136,29 @@ def test_auto_asks_before_writing_beside_a_workspace_that_lies_in_a_temporary_fo
         assert (evaluate(policy, action)["decision"] == "ask") is asked, text
 
 
+@pytest.mark.parametrize("approval", ["always", "remember", "auto"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "project-helper",
+        "project-helper --version",
+        "./bin/project-helper",
+        "sh hook.sh && project-helper",
+        "project-helper && sh hook.sh",
+    ],
+)
+def test_unrecognized_program_requires_a_fresh_decision(folders, approval, text):
+    workspace, _ = folders
+    policy = PolicyState(workspace, "build", approval, HOST)
+    action = command(workspace, text)
+    request = evaluate(policy, action)["request"]
+    assert request["classification"]["label"] == "unknown"
+    assert "project-helper" in request["classification"]["part"]
+    assert request["scopes"] == ["once"]
+    policy.resolve(request["id"], action, {"decision": "approve", "scope": "once"})
+    assert evaluate(policy, action)["decision"] == "ask"
+
+
 @pytest.mark.parametrize("text", ASKED_UNDER_AUTO)
 def test_auto_on_this_computer_asks_before_each_kind_of_destructive_action(folders, text):
     workspace, _ = folders
@@ -213,7 +236,9 @@ def test_web_pages_are_read_without_a_question_under_auto(folders):
 # Sandbox mode: nothing is asked.
 
 
-@pytest.mark.parametrize("text", ["rm -rf a.txt", "make", "curl -X POST https://example.com -d x"])
+@pytest.mark.parametrize(
+    "text", ["rm -rf a.txt", "make", "project-helper", "curl -X POST https://example.com -d x"]
+)
 def test_sandbox_mode_runs_commands_without_a_question(folders, text):
     workspace, _ = folders
     for approval in ("remember", "always", "auto"):
@@ -252,6 +277,8 @@ async def test_sandbox_mode_refuses_an_mcp_call_unless_the_user_allowed_that_too
     assert refused["error"]["message"].splitlines()[-1] == SANDBOX_ASKS_NOTHING
     policy.trusted_tools = {mcp_grant("docs", "call", "search")}
     assert policy.evaluate(action, tool.spec())["decision"] == "allow"
+    source = policy.evaluate(action, tool.spec(), include_source=True)["permission_source"]
+    assert source == "trusted_tools"
 
 
 def test_the_model_is_told_in_one_sentence_what_happens_to_its_commands():
@@ -303,3 +330,197 @@ def test_auto_judges_only_the_part_of_a_path_below_the_workspace(tmp_path, monke
     assert evaluate(policy, command(workspace.resolve(), text))["decision"] == "allow"
     text = f"cat {workspace.resolve()}/.env"
     assert evaluate(policy, command(workspace.resolve(), text))["decision"] == "ask"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "git push",
+        "git push origin main",
+        "git -C . push",
+        "/usr/bin/git push",
+        "git status && git push",
+        "git push | cat",
+        "env git push",
+        "echo $(git push)",
+        "sh -c 'git push'",
+        "git 'push'",
+        "git push && rm -rf a.txt",
+        "git status || git push",
+    ],
+)
+def test_deny_wins_across_parsed_commands(folders, text):
+    workspace, _ = folders
+    rules = {"allow": ["git push"], "ask": ["git"], "deny": ["git push"]}
+    policy = PolicyState(workspace, "build", "auto", HOST, command_rules=rules)
+    result = evaluate(policy, command(workspace, text))
+    assert result["decision"] == "deny"
+    assert "command_rules.deny" in result["error"]["message"]
+    assert not policy.pending
+
+
+def test_ask_forces_a_fresh_answer_and_respects_word_boundaries(folders):
+    workspace, _ = folders
+    rules = {"allow": ["echo yes"], "ask": ["echo yes"], "deny": ["echo yesterday"]}
+    for approval in ("auto", "remember"):
+        policy = PolicyState(workspace, "build", approval, HOST, command_rules=rules)
+        action = command(workspace, "echo yes")
+        request = evaluate(policy, action)["request"]
+        assert request["scopes"] == ["once"]
+        assert "command_rules.ask" in request["reason"]
+        policy.resolve(request["id"], action, {"decision": "approve", "scope": "once"})
+        assert evaluate(policy, action)["decision"] == "ask"
+    auto = PolicyState(workspace, "build", "auto", HOST, command_rules=rules)
+    assert evaluate(auto, command(workspace, "echo yesman"))["decision"] == "allow"
+    assert evaluate(auto, command(workspace, "echo yes indeed"))["decision"] == "ask"
+
+
+def test_remember_mode_only_allows_exact_eligible_foreground_commands(folders):
+    workspace, _ = folders
+    rules = {"allow": ["git status", "rm -rf a.txt", "cat .env", "project-helper"]}
+    policy = PolicyState(workspace, "build", "remember", HOST, command_rules=rules)
+    assert evaluate(policy, command(workspace, "git status"))["decision"] == "allow"
+    for text in [
+        "git status --short",
+        "git status && pwd",
+        "git status > log",
+        "env git status",
+        "rm -rf a.txt",
+        "cat .env",
+        "project-helper",
+    ]:
+        assert evaluate(policy, command(workspace, text))["decision"] == "ask", text
+    sub = workspace / "sub"
+    sub.mkdir()
+    assert evaluate(policy, command(sub, "git status"))["decision"] == "ask"
+    always = PolicyState(workspace, "build", "always", HOST, command_rules=rules)
+    assert evaluate(always, command(workspace, "git status"))["decision"] == "ask"
+
+
+def test_rules_cannot_authorize_forbidden_actions_or_prompt_in_sandbox(folders):
+    workspace, _ = folders
+    rules = {"allow": ["echo hello"], "ask": ["echo check"], "deny": ["echo stop"]}
+    sandbox = PolicyState(workspace, "build", "auto", SANDBOX, command_rules=rules)
+    for text in ("echo check", "echo stop"):
+        assert evaluate(sandbox, command(workspace, text, SANDBOX))["decision"] == "deny"
+    policy = PolicyState(workspace, "build", "remember", HOST, command_rules=rules)
+    policy.denied_tools.add("shell")
+    assert evaluate(policy, command(workspace, "echo hello"))["decision"] == "deny"
+    assert not sandbox.pending and not policy.pending
+
+
+def test_unattended_refuses_any_action_requiring_a_question(folders):
+    workspace, _ = folders
+    policy = PolicyState(
+        workspace, "build", "auto", HOST, command_rules={"ask": ["echo"]}, deny_unapproved=True
+    )
+    for text in ("echo hello", "rm -rf a.txt", "unknown-program"):
+        assert evaluate(policy, command(workspace, text))["decision"] == "deny"
+    assert evaluate(policy, command(workspace, "pwd"))["decision"] == "allow"
+    policy = PolicyState(workspace, "build", "remember", HOST, deny_unapproved=True)
+    assert evaluate(policy, change(workspace, "a.txt"))["decision"] == "deny"
+    assert not policy.pending
+
+
+def test_standing_grant_cannot_depend_on_undo_or_mismatched_arguments(folders):
+    workspace, _ = folders
+    policy = PolicyState(
+        workspace, "build", "remember", HOST, command_rules={"allow": ["rm a.txt", "echo yes"]}
+    )
+    action = command(workspace, "rm a.txt")
+    decision = policy.evaluate(action, BUILTINS["shell"], restorable=lambda path: True)
+    assert decision["decision"] == "ask"
+    other = command(workspace, "echo yes")
+    other["exec"]["command"]["args"] = ["-c", "echo different"]
+    assert evaluate(policy, other)["decision"] != "allow"
+
+
+def test_session_decline_takes_priority_over_an_exact_allow(folders):
+    workspace, _ = folders
+    policy = PolicyState(
+        workspace, "build", "remember", HOST, command_rules={"allow": ["echo test"]}
+    )
+    action = command(workspace, "echo test")
+    policy.decline(action)
+    assert evaluate(policy, action)["decision"] == "deny"
+
+
+@pytest.mark.parametrize("text", ["git $SUBCOMMAND", "$PROGRAM push", "git 'unterminated"])
+def test_unresolved_command_does_not_silently_skip_a_restriction(folders, text):
+    workspace, _ = folders
+    policy = PolicyState(workspace, "build", "auto", HOST, command_rules={"deny": ["git push"]})
+    assert evaluate(policy, command(workspace, text))["decision"] == "deny"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'echo "$(cat .env)"',
+        'printf "%s" "$(cat < .env)"',
+        "echo `cat .env`",
+        "sh -c 'cat .env'",
+        "sh -c 'git config core.hooksPath .hooks'",
+        "git config core.editor get",
+        "git config core.hooksPath list",
+        "git config set core.hooksPath get",
+        "git config --local core.pager cat",
+        "git config --get core.editor > .env",
+        "git diff --output=a.txt",
+        "git push -oenv=test origin main",
+        "git clean -f -- -n",
+        "rg pattern .env",
+        "rg -e pattern .env",
+        "rg .env -e pattern",
+        "rg --files .env",
+        "grep -f .env a.txt",
+        "grep -n .env .env",
+        "grep -n .env < .env",
+        'rg "$(cat .env)" a.txt',
+        "grep -n .env a.txt && cat .env",
+    ],
+)
+def test_auto_checks_each_command_and_real_file_operand(folders, text):
+    workspace, _ = folders
+    policy = PolicyState(workspace, "build", "auto", HOST)
+    result = evaluate(policy, command(workspace, text))
+    assert result["decision"] == "ask"
+    assert result["request"]["notes"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "git config core.editor",
+        "git config --global core.pager",
+        "git config --file settings core.hooksPath",
+        "git config --show-origin core.hooksPath",
+        "git config get --global core.editor",
+        "git config core.editor > new.txt",
+        "git push -h",
+        "git checkout -bfeature",
+        "git switch -cfix",
+        "git clean -nd",
+        "rg -n -F '.env' a.txt",
+        "grep -rn '.env' a.txt",
+        "grep -e .env a.txt",
+        'echo "$(echo .env)"',
+        'printf "%s" .env',
+    ],
+)
+def test_auto_avoids_false_alarms_but_preserves_ask_mode(folders, text):
+    workspace, _ = folders
+    action = command(workspace, text)
+    auto = PolicyState(workspace, "build", "auto", HOST)
+    assert evaluate(auto, action)["decision"] == "allow"
+    ask = PolicyState(workspace, "build", "remember", HOST)
+    assert evaluate(ask, action)["decision"] == "ask"
+
+
+@pytest.mark.parametrize("effect, expected", [("ask", "ask"), ("deny", "deny")])
+def test_explicit_rules_still_cover_help_and_previews(folders, effect, expected):
+    workspace, _ = folders
+    policy = PolicyState(
+        workspace, "build", "auto", HOST, command_rules={effect: ["git push", "rsync"]}
+    )
+    for text in ("git push -h", "git push --dry-run", "rsync -an --delete src/ backup/"):
+        assert evaluate(policy, command(workspace, text))["decision"] == expected

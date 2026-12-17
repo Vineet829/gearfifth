@@ -1,53 +1,53 @@
 # Gear Fifth documentation
 
-Start with the [project README](../README.md) for what Gear Fifth is, how to
-install it and the first minute. Every document of the repository is listed
-below, one line each.
+Start with [installation and your first task](../README.md). For a quick
+overview of modes, permissions and recovery, see [Working with Gear Fifth](../DESIGN.md).
 
-## Using Gear Fifth
+## Set up a workspace
 
-- [Known limits](KNOWN_LIMITS.md): what this release does not do, or does only in part.
-- [Connecting models](MODELS.md): `gearfifth connect`, `gearfifth models` and `/model`; local servers, hosted services, saved keys, the context window and provider settings.
-- [Terminal, desktop and editor clients](FRONTENDS.md): the command line, the terminal screen (its first line, step lines, message box and status line, Ctrl-O for long output), keys, commands, approvals, copying text, settings, the command environment, proxies, crash records, the desktop app (`gearfifth-app`) and VS Code.
-- [Sessions and exports](EXPORT.md): where sessions are saved; resuming, forking, deleting and exporting them.
-- [Undo](UNDO.md): putting back what a task and its commands changed, going back to an earlier task, and what undo cannot bring back.
-- [Destructive-action checks](CLASSIFIER.md): how each action is labelled before approval, strict checks off and on, and the rules' limits.
-- [Command isolation](ISOLATION.md): Ask and Auto, what the Seatbelt and bubblewrap sandboxes allow, toolchains, files that run later, and the file-tool boundaries.
-- [Linux isolation and Windows through WSL2](LINUX_WINDOWS.md): bubblewrap setup and running Gear Fifth on Windows.
-- [Docs mode](DOCS_MODE.md): answers from a folder's documents with sources (experimental); documents in ordinary sessions.
-- [TDD mode](TDD.md): the test-first workflow, supported projects and its limits.
-- [Reading web pages](WEB.md): the `web_fetch` tool, its approvals and what it sends.
-- [External tools through MCP](MCP.md): setting up MCP servers, sign-in, project servers, resources, prompts and a server's questions.
-- [Project instructions and memory](PROJECT_MEMORY.md): `AGENTS.md` files, what a project folder can change, user-owned notes and optional session recall.
-- [Corrections while a task is running](STEERING.md): sending corrections without starting a new task.
-- [Durable task plans](PLANS.md): the task board, dependencies and evidence.
-- [Recoverable command output](COMMAND_LOGS.md): saved command output and `/details logs`.
-- [Background commands](BACKGROUND_JOBS.md): jobs that keep running after the client exits.
-- [Repository maps](REPOSITORY_MAP.md): the ranked `map` tool.
-- [Repeated tool observations](OUTPUT_SHORTENING.md): how repeated results are shortened in model context.
-- [Model usage accounting](USAGE_ACCOUNTING.md): token usage fields, retries, context and compaction settings.
-- [Model roles and optional review](MODEL_ROLES.md): choosing models per role and `/review`.
-- [Custom subagents](AGENT_PROFILES.md): saved setups for read-only and team subagents.
-- [File teams](TEAMS.md): subagents that stage writes, and checked integration.
-- [Bounded tool workflows](WORKFLOWS.md): optional chains of tools and JSON calculations.
-- [Language-server queries](LSP.md): diagnostics, symbols and references from language servers.
-- [Tool hooks](HOOKS.md): trusted checks that run around tool calls.
-- [Reviewed local plugins](PLUGINS.md): bundles of skills, custom subagents and MCP declarations.
-- [Browser tasks and saved evidence](BROWSER.md): the optional browser profile.
-- [Local artifact previews](ARTIFACTS.md): previewing files without sending them to the model.
-- [Gear Fifth in ACP editors](ACP.md): the `gearfifth-acp` adapter.
-- [Gear Fifth for VS Code](../editors/vscode/README.md): setting up and using the extension.
-- [Security policy](../SECURITY.md): supported versions, how to report a vulnerability, and documented limits.
-- [Changelog](../CHANGELOG.md): changes by version.
+- [Connect a model](MODELS.md)
+- [Set up Linux or WSL2](LINUX_WINDOWS.md)
+- [Use the terminal and desktop app](FRONTENDS.md)
+- [Use VS Code](../editors/vscode/README.md) or [an ACP editor](ACP.md)
+- [Set project instructions and manage memory](PROJECT_MEMORY.md)
 
-## Working on Gear Fifth
+## Follow and control a task
 
-- [Contributing](../CONTRIBUTING.md): setup, tests, the gate, commits and pull requests.
-- [Code of conduct](../CODE_OF_CONDUCT.md): expected behaviour in the project.
-- [Scripts](../scripts/README.md): the developer scripts and the gate's stages.
-- [Architecture for contributors](ARCHITECTURE.md): code map, conventions and recipes.
-- [Design](../DESIGN.md): package boundaries, one task's path and the independent controls.
-- [Local frontend backend](FRONTEND_PROTOCOL.md): the JSON-lines protocol of `gearfifth-server`.
-- [Python extension SDK](EXTENSIONS.md): tools, providers, observers and commands for embedding applications.
-- [Python runtime provenance](RUNTIME_PROVENANCE.md): identifying the exact code that ran.
-- [Releasing](RELEASING.md): the manual release steps.
+- [Review approvals and set command rules](CLASSIFIER.md)
+- [Choose command isolation and file access](ISOLATION.md)
+- [Send a correction during a task](STEERING.md)
+- [Track a plan](PLANS.md)
+- [Inspect command output](COMMAND_LOGS.md) and [manage background commands](BACKGROUND_JOBS.md)
+- [Restore files or try another approach](UNDO.md)
+- [Resume, fork and export sessions](EXPORT.md)
+- [Check model usage](USAGE_ACCOUNTING.md) and [understand shortened results](OUTPUT_SHORTENING.md)
+
+## Work with code and documents
+
+- [Find definitions in a project](REPOSITORY_MAP.md)
+- [Use test-driven development](TDD.md)
+- [Query a language server](LSP.md)
+- [Ask questions about documents](DOCS_MODE.md)
+- [Read web pages](WEB.md) and [run browser tasks](BROWSER.md)
+- [Preview local files](ARTIFACTS.md)
+
+## Customize the agent
+
+- [Choose models for different roles and request a review](MODEL_ROLES.md)
+- [Create subagent profiles](AGENT_PROFILES.md)
+- [Review and apply team proposals](TEAMS.md)
+- [Connect MCP servers](MCP.md)
+- [Configure tool workflows](WORKFLOWS.md), [hooks](HOOKS.md) and [local plugins](PLUGINS.md)
+
+## Integration reference
+
+- [Client and provider interfaces](ARCHITECTURE.md)
+- [Server protocol](FRONTEND_PROTOCOL.md)
+- [Python extensions](EXTENSIONS.md)
+
+## Project information
+
+- [Known limits](KNOWN_LIMITS.md) and [security policy](../SECURITY.md)
+- [Changelog](../CHANGELOG.md)
+- [Contributing](../CONTRIBUTING.md) and [code of conduct](../CODE_OF_CONDUCT.md)
+- [Developer scripts](../scripts/README.md) and [release checklist](RELEASING.md)

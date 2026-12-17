@@ -16,6 +16,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from ..modes import FORMER_MODES
+from ..work_panel import remembered_view
 
 APPEARANCES = ("system", "light", "dark")
 # The approval mode a new session starts in: empty, the configuration's; auto or sandbox.
@@ -35,7 +36,7 @@ ZOOM_STEPS = (67, 75, 80, 90, 100, 110, 125, 150, 175, 200)
 # settings file says.
 TITLE_BAR_ENV = "GEARFIFTH_APP_TITLE_BAR"
 MODES = ("plan", "build", "tdd")
-WORK_VIEWS = ("activity", "plan", "changes", "jobs", "usage", "timelines")
+
 SETTINGS_BYTES = 64 * 1024
 WORK_WIDTH = (360, 1200)  # the narrowest and widest work panel a drag keeps
 
@@ -71,8 +72,7 @@ class AppSettings:
         # mode is part of now, and says so.
         if self.default_mode and self.default_mode not in (*MODES, *FORMER_MODES):
             self.default_mode = ""
-        if self.work_view not in WORK_VIEWS:
-            self.work_view = "activity"
+        self.work_view = remembered_view(self.work_view)
         if self.default_approval not in APPROVALS:
             self.default_approval = ""
         self.default_strict = self.default_strict is True

@@ -545,3 +545,24 @@ async def test_cancel_file_find_restores_query_and_position_without_reading_or_a
     panel.leave()
     assert not panel.view.search_editing and panel.view.comparison.stage == "files"
     assert panel.composer_stub.buffer.document == draft and not controls.actions
+
+
+@pytest.mark.parametrize("find", [True, False])
+async def test_activity_links_still_work_inside_a_saved_comparison(find):
+    from gearfifth.terminal_work import TerminalWork
+
+    panel, controls = opened()
+    provider(controls)
+    choose_branch(panel, "blue")
+    press(panel, "d")
+    await read(panel)
+    panel.view.work = TerminalWork(panel, controls)
+    if find:
+        press(panel, "/")
+        assert panel.view.search_editing
+    target = next(
+        t for t in panel.drawn(42, 24).targets if t.action[:2] == ("press", "index:rules")
+    )
+    panel.click(target.action)
+    assert panel.view.page == "rules"
+    assert panel.view.comparison is None and not panel.view.search_editing

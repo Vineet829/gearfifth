@@ -18,7 +18,7 @@ import re
 import time
 from bisect import bisect_left
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ..approval_review import action_overview
@@ -42,8 +42,8 @@ from ..presentation import (
 )
 from ..protocol import GearFifthError, resume_notices
 from ..runtime_settings import check_workspace_scope
+from ..work_panel import WORK_DESTINATIONS
 from .activity import DesktopActivity
-from .diffs import parse_diff
 from .inputs import InputHistory
 from .jobs import DesktopJobs
 from .picker import menu_view
@@ -64,7 +64,6 @@ from .timelines import DesktopTimelines, TimelineRequest
 from .view_model import (
     ApprovalCard,
     AssistantMessage,
-    ChangedFile,
     CommandResult,
     DocsOffer,
     Item,
@@ -76,6 +75,7 @@ from .view_model import (
     Welcome,
     WorkingTree,
 )
+from .work import git_moves, plan_rows, session_files, unavailable_diff, working_tree
 
 PROTOCOL_VERSION = 1
 STARTUP_SECONDS = 30
@@ -143,6 +143,7 @@ class Pending:
     item: Item | None = None
     command: str = ""
     timeline: TimelineRequest | None = None
+    note_id: int | None = None
 
 
 def sources_view(sources: dict) -> dict:
@@ -265,6 +266,7 @@ class AppController:
         self._sessions_again = False
         self._opening: dict = {}
         self._details_queue: list[tuple[ToolStep, bool]] = []
+        self._queued_diff = ""
         # Earlier inputs for Up and Down in the message box.
         self.history = InputHistory()
         # What new sessions take from the app's settings when the command line is silent.
@@ -276,6 +278,8 @@ class AppController:
         self.waiting_since: float | None = None
         self.held_since: float | None = None  # the task is paused
         self._work_again = False
+        self._git_retry = None
+        # The work panel_git_attempt = 0
         # The work panel is closed until the person opens it; the plan, the changed
         # files and running background commands are read all the same, so its button
         # can say that it has something.
@@ -371,6 +375,7 @@ class AppController:
         self._peeks, self._changes_due, self._jobs_due = [], False, False
         self._work_again = False
         self._details_queue.clear()
+        self._queued_diff = ""
         self.view.set_work(
             open=work.open if keep_work else False,
             git=WorkingTree(),
@@ -385,6 +390,7 @@ class AppController:
             job_output={},
             job_stops={},
             context_detail="",
+            context_message="",
             message="",
             failed="",
             failed_detail="",
@@ -466,6 +472,7 @@ class AppController:
         item=None,
         command="",
         timeline=None,
+        note_id=None,
     ):
         if self.client is None:
             return None
@@ -475,7 +482,7 @@ class AppController:
             if purpose == "user":
                 self._add(Notice(text=shown(error), tone="error"))
             return None
-        self.pending[identifier] = Pending(method, purpose, text, item, command, timeline)
+        self.pending[identifier] = Pending(method, purpose, text, item, command, timeline, note_id)
         if method != "jobs":  # a reading beside the session: no control depends on it
             self._sync()
         return identifier
@@ -864,6 +871,13 @@ class AppController:
         runs one inspection at once and answers another with "busy"."""
         if self._holds("inspect", "git_changes"):
             return
+        if self._queued_diff:
+            key, self._queued_diff = self._queued_diff, ""
+            work = self.view.work
+            if work.open and work.view == "changes" and work.selected == key:
+                self.select_change(key)
+                if self._holds("git_changes"):
+                    return
         while self._details_queue:
             step, next_page = self._details_queue.pop(0)
             if step in self.view.steps() and self.load_details(step, next_page=next_page):
@@ -874,23 +888,28 @@ class AppController:
 
     # ------------------------------------------------------------------ the work panel
 
-    def open_work(self, view: str | None = None) -> None:
+    def open_work(self, view: str | None = None, *, job: str | None = None) -> None:
         """The person opens the panel, or picks one of its views. Opened without a
         view, it shows the last one, or the one with something in it when that is
         empty."""
         work = self.view.work
-        filled = {
-            "changes": bool(work.changes),
-            "plan": bool(work.plan),
-            "jobs": any(job.active for job in work.job_rows or []),
-        }
-        target = view or work.view
-        if not view and not filled.get(target, True):
-            target = next((name for name, full in filled.items() if full), target)
+        target = view or work.remembered_view
+        if target not in WORK_DESTINATIONS:
+            target = "activity"
+        if (
+            not view
+            and target == "changes"
+            and not work.changes
+            and any(job.active for job in work.job_rows or [])
+        ):
+            target = "activity"
         if target != self.view.work.view:
             self.view.set_work(
                 message="", loading=False, failed="", failed_detail="", job_output={}
             )
+        if job and target == "jobs":
+            # The next job list validates the selection and starts the output read.
+            self.view.set_work(job_output={"id": job, "stream": ""})
         self.view.set_work(open=True, view=target)
         if target != "timelines":
             self.timelines.close_panel()
@@ -923,6 +942,16 @@ class AppController:
             self._peeks.append(view)
         self._next_peek()
 
+    def _cancel_git_retry(self) -> None:
+        if self._git_retry is not None:
+            self._git_retry.cancel()
+            self._git_retry = None
+
+    def _retry_git(self) -> None:
+        self._git_retry = None
+        if self.ready and not self.closing and "git" not in self._peeks:
+            self._peek("git_retry")
+
     def _next_peek(self) -> None:
         if not self.ready:
             return
@@ -930,14 +959,23 @@ class AppController:
             if self._holds("inspect", "git_changes"):
                 return  # the runtime runs one inspection at a time
             self._peeks.remove(view)
-            if view == "git":
-                self._request("git_changes", {}, purpose="git")
+            if view in {"git", "git_retry"}:
+                self._cancel_git_retry()
+                if view == "git":
+                    self._git_attempt = 0
+                if view == "git_retry" and "git" in self._peeks:
+                    continue
+                if self._request("git_changes", {}, purpose=view) is None:
+                    self._failed(
+                        Pending("git_changes", view),
+                        {"message": "Could not send the request to the runtime."},
+                    )
             else:
                 self._request("inspect", {"view": view}, purpose="peek")
             return
 
     def show_work(self, view: str) -> None:
-        if view in {"activity", "plan", "changes", "jobs", "usage", "timelines"}:
+        if view in WORK_DESTINATIONS:
             if view != self.view.work.view:
                 self.view.set_work(job_output={})
             self.view.set_work(view=view, message="", loading=False, failed="", failed_detail="")
@@ -949,65 +987,49 @@ class AppController:
     def select_change(self, key: str) -> None:
         """Select a changed file by its key; a working-tree file whose diff the list
         left out is read alone."""
+        self._queued_diff = ""
         self.view.set_work(selected=key)
         chosen = next((item for item in self.view.work.git.files if item.key == key), None)
         if chosen is not None and chosen.omitted and self.ready:
-            if not self._holds("inspect", "git_changes"):
-                self._request("git_changes", {"path": chosen.path}, purpose="git_one")
+            if self._holds("inspect", "git_changes"):
+                # A detail read or a failed Git request can also be occupying the reader.
+                if not any(
+                    p.purpose == "git_one" and p.command == chosen.source_path
+                    for p in self.pending.values()
+                ):
+                    self._queued_diff = key
+            elif (
+                self._request(
+                    "git_changes",
+                    {"path": chosen.source_path},
+                    purpose="git_one",
+                    command=chosen.source_path,
+                )
+                is None
+            ):
+                self.view.set_work(git=unavailable_diff(self.view.work.git, chosen.source_path))
 
     def _git_result(self, pending, result: dict) -> None:
         """The working tree's rows from ``git_changes``; one file's rows replace its own."""
-        rows = []
-        for entry in result.get("files", [])[:200] if isinstance(result.get("files"), list) else []:
-            if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
-                continue
-            area = entry.get("area") if entry.get("area") in {"staged", "unstaged"} else "unstaged"
-            letter = entry.get("letter") if entry.get("letter") in set("AMDTU") else "M"
-            rows.append(
-                ChangedFile(
-                    path=one_line(entry["path"]),
-                    state=one_line(entry.get("status") or ""),
-                    diff=exact(entry.get("diff") or ""),
-                    truncated=bool(entry.get("truncated")),
-                    # A diff left out of the list is read when selected: no note for it.
-                    message="" if entry.get("omitted") else shown(entry.get("message") or ""),
-                    added=entry["added"] if type(entry.get("added")) is int else 0,
-                    removed=entry["removed"] if type(entry.get("removed")) is int else 0,
-                    area=area,
-                    letter=letter,
-                    kind=one_line(entry.get("kind") or "text"),
-                    omitted=bool(entry.get("omitted")),
-                )
-            )
-        tree = self.view.work.git
-        if pending.purpose == "git_one":
-            fresh = {item.key: item for item in rows}
-            tree.files = [fresh.get(item.key, item) for item in tree.files]
-            self.view.set_work(git=tree)
-        elif result.get("repository") is not True:
-            self.view.set_work(git=WorkingTree())
-        else:
-            counts = {
-                name: result[name] if type(result.get(name)) is int else 0
-                for name in ("staged", "unstaged", "total_files")
-            }
-            self.view.set_work(
-                git=WorkingTree(
-                    repository=True,
-                    branch=one_line(result.get("branch") or ""),
-                    detached=bool(result.get("detached")),
-                    commit=one_line(result.get("commit") or ""),
-                    files=rows,
-                    staged=counts["staged"],
-                    unstaged=counts["unstaged"],
-                    total=counts["total_files"],
-                    truncated=bool(result.get("truncated")),
-                )
-            )
         work = self.view.work
+        previous = work.git if pending.purpose == "git_one" else None
+        tree = working_tree(result, previous, pending.command)
+        moved = git_moves(work.git, tree)
+        self.view.set_work(git=tree, selected=moved.get(work.selected, work.selected))
         keys = [item.key for item in work.changes] + [item.key for item in work.git.files]
         if keys and work.selected not in keys:
             self.view.set_work(selected=keys[0])
+        # Refreshing the list can omit the selected diff again. Also honor a
+        # selection made while a different file was being read.
+        if (
+            work.open
+            and work.view == "changes"
+            and any(
+                item.key == work.selected and item.omitted and item.source_path != pending.command
+                for item in work.git.files
+            )
+        ):
+            self.select_change(work.selected)
         self._next_peek()
         self._next_details()
 
@@ -1028,18 +1050,26 @@ class AppController:
                 # The runtime runs one inspection at a time.
                 self._work_again = True
                 return
-            if self._request("inspect", {"view": work.view}, purpose="work") is not None:
+            if (
+                self._request("inspect", {"view": work.view}, purpose="work", command=work.view)
+                is not None
+            ):
                 self.view.set_work(loading=True, message="", failed="", failed_detail="")
+            else:
+                self._failed(
+                    Pending("inspect", "work", command=work.view),
+                    {"message": "Could not send the request to the runtime."},
+                )
         elif work.view == "jobs":
             self.jobs.read()
 
     def load_context_detail(self) -> None:
         """The terminal's /details context: what fills the context, measured locally."""
         if not self.ready or self.busy:
-            self.view.set_work(message="Context details can be read when the step ends.")
+            self.view.set_work(context_message="Context details can be read when the step ends.")
             return
         if self._request("command", {"text": "/details context"}, purpose="context") is not None:
-            self.view.set_work(loading=True, message="")
+            self.view.set_work(context_message="Reading context…")
 
     def _work_result(self, result: dict, *, peek: bool = False) -> None:
         view = result.get("view")
@@ -1047,23 +1077,7 @@ class AppController:
         if view == "plan":
             self._show_plan(data.get("steps"), data.get("notice"))
         elif view == "changes":
-            files = []
-            for entry in data.get("files", [])[:50]:
-                if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
-                    continue
-                diff = exact(entry.get("diff") or "")
-                parsed = parse_diff(diff) if diff else []
-                files.append(
-                    ChangedFile(
-                        path=one_line(entry["path"]),
-                        state=one_line(entry.get("state") or ""),
-                        diff=diff,
-                        truncated=bool(entry.get("truncated")),
-                        message=shown(entry.get("message") or ""),
-                        added=sum(item.added for item in parsed),
-                        removed=sum(item.removed for item in parsed),
-                    )
-                )
+            files = session_files(data)
             selected = self.view.work.selected
             keys = {item.key for item in files} | {item.key for item in self.view.work.git.files}
             # The session's own files come first: its first file once it has some.
@@ -1078,7 +1092,7 @@ class AppController:
             # The working tree is read after the session's own files.
             if "git" not in self._peeks:
                 self._peeks.append("git")
-        if not peek:
+        if not peek and view == self.view.work.view:
             self.view.set_work(loading=False)
         if self._work_again:
             self._work_again = False
@@ -1087,19 +1101,7 @@ class AppController:
         self._next_details()
 
     def _show_plan(self, steps, notice=None) -> None:
-        plan = []
-        for step in steps if isinstance(steps, list) else []:
-            if isinstance(step, dict) and isinstance(step.get("text"), str):
-                plan.append(
-                    {
-                        "text": one_line(step["text"]),
-                        "status": step.get("status")
-                        if step.get("status") in ("pending", "in_progress", "done")
-                        else "unknown",
-                        "owner": one_line(step.get("owner") or ""),
-                        **({"id": step["id"]} if isinstance(step.get("id"), str) else {}),
-                    }
-                )
+        plan = plan_rows(steps)
         fields = {"plan": plan}
         if notice is not None:
             fields["plan_notice"] = shown(notice)
@@ -1148,6 +1150,7 @@ class AppController:
         self.activity.reset()
         self.timelines.reset()
         self.jobs.reset()
+        self._cancel_git_retry()
         self._cancel_startup_timer()
         if self._tick_timer is not None:
             self._tick_timer.cancel()
@@ -1171,6 +1174,7 @@ class AppController:
 
     def _clear_foreground(self):
         self.jobs.reset()
+        self._cancel_git_retry()
         self._cancel_startup_timer()
         if self._tick_timer is not None:
             self._tick_timer.cancel()
@@ -1235,6 +1239,12 @@ class AppController:
         self.starting = self.send_when_ready = False
         self._close_assistant()
         self.activity.tell(closed=True)
+        work = self.view.work
+        if work.view in {"plan", "changes"} or any(row.omitted for row in work.git.files):
+            fields = {"git": unavailable_diff(work.git)}
+            if work.view in {"plan", "changes"}:
+                fields.update(loading=False, message="Not connected.")
+            self.view.set_work(**fields)
         self._add(Problem(title=title, text=text, details=details, actions=["restart"]))
         self.view.set_status(activity="Not connected")
         self._sync()
@@ -1366,11 +1376,20 @@ class AppController:
             tree = self.view.work.git
             if error.get("code") == "method_not_found":
                 self.view.set_work(git=WorkingTree())  # an older runtime: no group
-            elif error.get("code") != "busy" and purpose == "git":
-                tree.failed = "Gear Fifth could not read the working tree: " + message
-                self.view.set_work(git=tree)
-            elif error.get("code") == "busy" and "git" not in self._peeks:
-                self._peeks.append("git")  # read when the other reading ends
+            elif purpose == "git_one":
+                self.view.set_work(git=unavailable_diff(tree, pending.command))
+            elif (
+                error.get("code") == "busy"
+                and purpose in {"git", "git_retry"}
+                and self._git_attempt < 3
+            ):
+                # A fresh read starts a new budget. Never spin on a busy runtime.
+                delay = 0.5 * 2**self._git_attempt
+                self._git_attempt += 1
+                self._git_retry = self.schedule(delay, self._retry_git)
+            else:
+                failed = "Gear Fifth could not read the working tree: " + message
+                self.view.set_work(git=replace(tree, failed=failed))
             self._next_peek()
             self._next_details()
             return
@@ -1384,6 +1403,14 @@ class AppController:
             self.view.set_models(
                 loading=False, failed=error.get("code") != "cancelled", message=message
             )
+            return
+        if purpose == "work" and pending.command != self.view.work.view:
+            # Give the newly selected view priority over queued background reads.
+            if self._work_again:
+                self._work_again = False
+                self.refresh_work()
+            self._next_peek()
+            self._next_details()
             return
         if purpose in {"work", "context"}:
             what = {
@@ -1400,7 +1427,10 @@ class AppController:
                 failed = f"The session is not open, so {what} could not be read."
             else:
                 failed = f"Gear Fifth could not read {what}."
-            self.view.set_work(loading=False, message="", failed=failed, failed_detail=message)
+            if purpose == "context":
+                self.view.set_work(context_message=f"{failed} {message}".strip())
+            else:
+                self.view.set_work(loading=False, message="", failed=failed, failed_detail=message)
             if self._work_again:
                 self._work_again = False
                 self.refresh_work()
@@ -1662,18 +1692,7 @@ class AppController:
             context_window=window if type(window) is int and window > 0 else None,
         )
         usage = self.view.work.usage
-        counts = report.get("usage") if isinstance(report.get("usage"), dict) else {}
-        usage.tasks += 1
-        if type(report.get("model_calls")) is int:
-            usage.model_calls += report["model_calls"]
-        for name in ("input_tokens", "output_tokens"):
-            if type(counts.get(name)) is int:
-                setattr(usage, name, getattr(usage, name) + counts[name])
-            else:
-                usage.incomplete = True
-        coverage = counts.get("coverage") if isinstance(counts.get("coverage"), dict) else {}
-        if coverage.get("incomplete_attempts"):
-            usage.incomplete = True
+        usage.record(report)
         self.view.set_work(usage=usage)
         self.refresh_sessions()
         if changed and not (self.view.work.open and self.view.work.view == "changes"):
@@ -1697,7 +1716,7 @@ class AppController:
             self._ready()
             return
         if purpose == "context":
-            self.view.set_work(loading=False, context_detail=text)
+            self.view.set_work(context_message="", context_detail=text)
             return
         if purpose in {"model", "approval"}:
             self._add(Notice(text=text, tone="info"))

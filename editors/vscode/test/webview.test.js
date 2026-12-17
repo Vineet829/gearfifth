@@ -226,7 +226,7 @@ test("the approval list offers Ask, Auto and Sandbox, each with one line, and sw
   const offered = [...list.matchAll(/value="(\w+)"\s+title="([^"]+)"/g)].map((m) => [m[1], m[2]]);
   assert.deepEqual(offered, [
     ["ask", "Asks before every change or command"],
-    ["auto", "Runs on this computer; asks only before destructive actions"],
+    ["auto", "Runs locally and asks about destructive or unknown actions"],
     ["sandbox", "Never asks; commands run in the OS sandbox, which can change only this folder"],
   ]);
   const ui = page({

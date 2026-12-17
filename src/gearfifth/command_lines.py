@@ -351,6 +351,43 @@ def is_test_run(command: str) -> bool:
     return exit_tells(command) is not None
 
 
+def report_runner(command: str) -> str | None:
+    """Identify a single test invocation whose output can describe the whole step."""
+    if exit_tells(command) != _TESTS:
+        return None
+    tokens = list(_tokens(command))
+    while tokens and tokens[-1] == "\n":
+        tokens.pop()
+    if any(not isinstance(token, _Word) for token in tokens):
+        return None  # even two successful tests chained with && have separate reports
+    words = _behind(tokens)
+    if not words:
+        return None
+    name = _base(words[0])
+    if name in ("npm", "pnpm", "yarn", "bun"):
+        return "package"
+    if name in _LAUNCHERS:
+        launch = _LAUNCHERS[name]
+        if launch and (len(words) < 2 or words[1].text != launch):
+            return None
+        words = _operand(words[2:] if launch else words[1:])
+        if not words:
+            return None
+        name = _base(words[0])
+    if _PYTHON.fullmatch(name):
+        args = _operand(words[1:])
+        if len(args) < 2 or args[0].text != "-m":
+            return None
+        name = args[1].text
+    if name in ("pytest", "py.test"):
+        return "pytest"
+    if name == "node" and any(word.text == "--test" for word in words[1:]):
+        return "node"
+    if name in ("jest", "vitest"):
+        return "jest"
+    return None
+
+
 _NAMED = set(
     "git cargo go npm pnpm yarn bun deno docker podman kubectl helm terraform gh uv poetry pip"
     " pip3 brew apt make just task gradle gradlew mvn mvnw dotnet swift mix rake bundle composer"

@@ -485,3 +485,73 @@ async def test_a_lost_index_does_not_redirect_a_fork_to_the_project_or_block_a_r
         assert (await normal.send("Continue"))["stop"] == "completed"
     finally:
         await normal.close()
+
+
+async def test_summary_keeps_file_changes_and_groups_quiet_steps_without_losing_fork_points(
+    folders,
+):
+    home, project = folders
+    app = await runtime(
+        home,
+        project,
+        [
+            tool_reply("read", "read", {"path": "base.txt"}),
+            writing("edit", "feature.txt", "one"),
+            tool_reply("check", "shell", {"command": "cat feature.txt"}),
+            "Checked",
+        ],
+    )
+    try:
+        recorder = app.agent.timelines
+        await recorder.start(idle=True)
+        index, owner = recorder.index, app.session.id
+        manual = await app.agent.save_timeline_checkpoint("Read base.txt")
+        assert (await app.send("Try it"))["stop"] == "completed"
+        graph = index.graph(owner)
+        end, check, edit, read, saved, root = graph["nodes"]
+        assert saved["id"] == manual and not saved.get("activity_only")
+        assert read["activity_only"] and check["activity_only"]
+        assert edit["parent"] == read["id"] and edit["summary_parent"] == manual
+        assert end["summary_parent"] == edit["id"]
+        assert not any(n.get("activity_only") for n in [root, edit, end])
+        steps = index.checkpoint_steps(owner, end["id"], grouped=True)["steps"]
+        assert any(step.kind == "run" for step in steps)
+        assert not any(
+            step.kind == "run" for step in index.checkpoint_steps(owner, end["id"])["steps"]
+        )
+        # A pre-upgrade journal must give exactly the same result, regardless of labels.
+        with index.connect() as db:
+            db.execute("DELETE FROM checkpoint_events")
+        old = TimelineIndex(app.session.directory)
+        assert old.graph(owner)["nodes"] == graph["nodes"]
+        old.fork(owner, read["id"])
+        points = {n["id"]: n for n in old.graph(owner)["nodes"]}
+        assert not points[read["id"]].get("activity_only")
+        assert "summary_parent" not in points[edit["id"]]
+    finally:
+        await app.close()
+
+
+async def test_checkpoint_summary_uses_saved_files_instead_of_command_outcome(folders):
+    home, project = folders
+    app = await runtime(
+        home,
+        project,
+        [
+            tool_reply("changed", "shell", {"command": "echo hello > result.txt"}),
+            tool_reply("failed", "shell", {"command": "exit 1"}),
+            "Finished",
+        ],
+    )
+    try:
+        await app.agent.timelines.start(idle=True)
+        await app.send("Check commands")
+        index, owner = app.agent.timelines.index, app.session.id
+        end, failed, changed, _ = index.graph(owner)["nodes"]
+        assert not changed.get("activity_only")
+        assert failed["activity_only"]
+        assert end["summary_parent"] == changed["id"]
+        steps = index.checkpoint_steps(owner, end["id"], grouped=True)["steps"]
+        assert any(s.kind == "run" and s.mark == "failed" for s in steps)
+    finally:
+        await app.close()

@@ -76,6 +76,7 @@ _INVISIBLE = re.compile(
 # "?" and the characters NFKC folds to it, and its look-alikes.
 _QUESTION_MARKS = re.compile("[?\ufe16\ufe56\uff1f" + _LOOKALIKES["?"] + "]")
 WAITING = "Waiting for the model"
+PREPARING = "Preparing workspace"
 # After this long without a reply, the activity line says the wait continues.
 SLOW_REPLY_SECONDS = 30
 
@@ -492,7 +493,7 @@ def permission_labels(config: dict) -> tuple[str, str]:
     mode = approval_mode(config["approval"], config["enforcement"])
     approval = {
         "ask": "Ask before every change or command",
-        "auto": "Auto: asks only before destructive actions",
+        "auto": "Auto: asks about destructive or unknown actions",
         "sandbox": "Sandbox: runs without asking",
     }[mode]
     if config.get("strict") and mode != "sandbox":
@@ -516,8 +517,8 @@ def sandbox_place(isolation: dict) -> str:
 AUTO_LINE = (
     "Auto: runs on this computer without asking, except before what cannot be undone, "
     "changes outside this folder or to protected files, and what reaches other computers. "
-    "A program the rules do not know, such as what make or npm run starts, can change "
-    "anything you can."
+    "It also asks about unrecognized commands. Builds and tests can run project code "
+    "with your permissions."
 )
 
 
@@ -674,7 +675,7 @@ def show_status(
         "always": "Ask, asks before every change or command, every time",
         "remember": "Ask, asks before every change or command; “Yes, for this session” (s) "
         "allows the same action until exit",
-        "auto": "Auto, asks only before destructive actions",
+        "auto": "Auto, asks about destructive or unknown actions",
     }[config["approval"]]
     if mode == "sandbox":
         approval = "Sandbox, runs without asking"
@@ -1760,7 +1761,7 @@ class Presenter:
         self.screen.rewrite(line, self._row_text(parts))
 
     @asynccontextmanager
-    async def working(self, mode: str | None = None):
+    async def working(self, mode: str | None = None, *, preparing: bool = False):
         """Animate a disposable status line, separate from conversation and input."""
         animation = None
         self._working = True
@@ -1772,7 +1773,7 @@ class Presenter:
         self._assistant_open = False
         self._reply_gap = False
         if self.decorated:
-            self._activity(WAITING)
+            self._activity(PREPARING if preparing else WAITING)
             animation = asyncio.create_task(self._animate())
         elif not self.json_mode and self.output.isatty():
             self.write("\n  Working · Esc or Ctrl-C to stop", role="muted")
@@ -2364,6 +2365,9 @@ class Presenter:
             if isinstance(call.get("id"), str):
                 self._calls[call["id"]] = call
         elif name == "user_message":
+            # The initial timeline snapshot completes before this event.
+            if self._activity_label == PREPARING:
+                self._activity(WAITING)
             note = attachment_note(kind, self.workspace)
             if note:
                 self.write("  " + note, role="muted")

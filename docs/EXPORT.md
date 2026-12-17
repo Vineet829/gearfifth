@@ -185,7 +185,6 @@ including full recorded observations and shortening metadata. JSON escaping
 preserves field values while keeping terminal controls inert; serialized JSON
 spacing need not match the original journal file.
 
-The current CLI loads and renders the transcript before writing it. The session
-reader accepts journals up to 512 MiB. Export output is written directly to its
-new destination; interrupted writes may leave a partial file. Cooperative streaming
-and atomic publication remain separate lifecycle improvements.
+The session reader accepts journals up to 512 MiB. Large exports may
+require substantial memory. If an export is interrupted, check the destination
+for a partial file before retrying.

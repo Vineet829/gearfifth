@@ -1669,7 +1669,7 @@ def reach_note(workspace: Path, action: dict) -> str | None:
 
 
 # Auto runs commands on this computer, so a command that reaches what the sandbox
-# kept closed is asked too (auto_note): a protected file, by name in its words, and
+# kept closed is asked too (_command_note): a protected file, by name in its words, and
 # what makes Git or a package tool run a program later.
 PRINTED_TEXT = {"echo", "printf"}  # their words are text, apart from redirections
 LAUNCHERS = {"npx", "pnpx", "bunx"}
@@ -1679,29 +1679,33 @@ GIT_PROGRAM_SETTINGS = re.compile(
     r"merge\..+\.driver|include\.path|includeif\..+",
     re.IGNORECASE,
 )
-GIT_CONFIG_READS = {"--get", "--get-all", "--get-regexp", "--list", "-l", "get", "list"}
 
 
-def _simple_commands(text: str) -> list[list[tuple[str, bool]]] | None:
-    """The words of each simple command, each with whether a redirection names it."""
-    words = _shell_words(text)
-    if words is None:
+def _search_pattern(words: list[str]) -> int | None:
+    """Skip only an unambiguous search pattern. A pattern file (-f), paths,
+    or unfamiliar options still go through the protected-file checks.
+    """
+    if not words:
         return None
-    commands, current, redirected = [], [], False
-    for word in words:
-        if word and set(word) <= OPERATOR_CHARS:
-            if "<" in word or ">" in word:
-                redirected = True
-                continue
-            if current:
-                commands.append(current)
-            current, redirected = [], False
+    program = os.path.basename(words[0])
+    if program not in {"grep", "rg"}:
+        return None
+    # grep -r searches recursively, whereas rg -r consumes a replacement.
+    switches = "nHiFwxvlc" + ("rREh" if program == "grep" else "")
+    for index, word in enumerate(words[1:], 1):
+        if word in ("-e", "--regexp", "--"):
+            return index + 1
+        if not word.startswith("-"):
+            # A later -e or -f can turn the first operand into an input file.
+            # Expansions can introduce more options at run time.
+            if any(arg.startswith(("-", "$", "`")) for arg in words[index:]):
+                return None
+            return index
+        if word in ("--line-number", "--ignore-case", "--fixed-strings", "--word-regexp"):
             continue
-        current.append((word, redirected))
-        redirected = False
-    if current:
-        commands.append(current)
-    return commands
+        if len(word) < 2 or any(letter not in switches for letter in word[1:]):
+            return None
+    return None
 
 
 def _later_program(words: list[str]) -> str | None:
@@ -1730,7 +1734,7 @@ def _later_program(words: list[str]) -> str | None:
     if program == "git":
         while rest[:1] and rest[0].startswith("-"):
             rest = rest[2:] if rest[0] in {"-C", "-c"} else rest[1:]
-        if rest[:1] == ["config"] and not GIT_CONFIG_READS.intersection(rest):
+        if rest[:1] == ["config"] and classifier.git_config_writes(rest[1:]):
             if any(GIT_PROGRAM_SETTINGS.fullmatch(word) for word in rest[1:]):
                 return GIT_CONFIGURATION
     if program in {"npm", "pnpm"}:
@@ -1781,39 +1785,23 @@ def _named_file(piece: str, workspace: Path) -> str | None:
     return f"Runs later outside Gear Fifth: {reason}." if reason else None
 
 
-def auto_note(workspace: Path, action: dict) -> str | None:
-    """One line saying why Auto asks about a command the rules let run, else None.
-
-    Auto runs commands on this computer, where nothing keeps them from the files that
-    the sandbox closes. So a command is asked when a word names a protected file
-    (keys, credentials, shell histories, Gear Fifth's own files), Git's hooks or
-    configuration, or a place whose files other tools run later (see runs_later); and
-    when it installs Git hooks, sets a Git setting that runs a program, or sets an
-    install script of package.json. Words of echo and printf are text, not files,
-    apart from where they write. This is a word scan: a program the rules do not
-    know can still reach such files without a question.
-    """
-    text = _command_text(action)
-    if text is None:
-        return None
-    commands = _simple_commands(text)
-    if commands is None:
-        return None
-    for words in commands:
-        plain = [word for word, _ in words]
-        reason = _later_program(plain)
-        if reason is not None:
-            return f"Runs later outside Gear Fifth: {reason}."
-        text_only = bool(plain) and os.path.basename(plain[0]) in PRINTED_TEXT
-        for index, (word, redirected) in enumerate(words):
-            if text_only and index and not redirected:
-                continue
-            for piece in dict.fromkeys(piece for piece in (word, word.partition("=")[2]) if piece):
-                found = _named_file(piece, workspace)
-                if found == "protected":
-                    return f"Names a protected file: {shown_path(piece[:80], None)}"
-                if found is not None:
-                    return found
+def _command_note(workspace: Path, words: list[str], paths: list[str]) -> str | None:
+    """Check program arguments separately from redirections and assignments."""
+    reason = _later_program(words)
+    if reason is not None:
+        return f"Runs later outside Gear Fifth: {reason}."
+    if words and os.path.basename(words[0]) in PRINTED_TEXT:
+        words = words[:1]
+    pattern = _search_pattern(words)
+    for index, word in enumerate((*words, *paths)):
+        if index < len(words) and index == pattern:
+            continue
+        for piece in dict.fromkeys(piece for piece in (word, word.partition("=")[2]) if piece):
+            found = _named_file(piece, workspace)
+            if found == "protected":
+                return f"Names a protected file: {shown_path(piece[:80], None)}"
+            if found is not None:
+                return found
     return None
 
 
@@ -1883,6 +1871,9 @@ class PolicyState:
         mode: str = "plan",
         approval: str = "always",
         enforcement: dict | None = None,
+        *,
+        command_rules: dict | None = None,
+        deny_unapproved: bool = False,
     ):
         self.workspace = Path(workspace).resolve(strict=True)
         self.mode, self.approval = mode, approval
@@ -1890,6 +1881,18 @@ class PolicyState:
         validate_approval(approval, self.enforcement)
         self.revision = 0
         self.denied_tools: set[str] = set()
+        rules = command_rules or {}
+        for effect in ("allow", "ask", "deny"):
+            entries = rules.get(effect, [])
+            if not isinstance(entries, list) or not all(map(classifier.literal_command, entries)):
+                raise GearFifthError("invalid_arguments", f"Invalid command_rules.{effect}")
+        self.command_allow = frozenset(rules.get("allow", ()))
+        self.command_restrictions = tuple(
+            (effect, tuple(pattern.split()))
+            for effect in ("deny", "ask")
+            for pattern in rules.get(effect, ())
+        )
+        self.deny_unapproved = deny_unapproved
         # MCP uses (mcp_grant keys) that run without a question: the trusted_tools of
         # the user's own configuration, never of a project file. A policy change keeps
         # them, as it keeps denied_tools; only answers given in the session are dropped.
@@ -1942,10 +1945,10 @@ class PolicyState:
         del self.grants[key]
         return False
 
-    def _mcp_allowed(
+    def _mcp_permission(
         self, action: dict, server: str, operation: str, tool: str | None, revision: str | None
-    ) -> bool:
-        """Whether the user allowed this MCP use: in the configuration or for this session.
+    ) -> str | None:
+        """Where the user allowed this MCP use, in configuration or for this session.
 
         An answer given in the session counts only for the exact declaration it was
         given for (the grant carries the declaration's revision, see mcp_grant).
@@ -1953,17 +1956,19 @@ class PolicyState:
         user already let it run, and a listing runs none of its tools.
         """
         if mcp_grant(server, operation, tool) in self.trusted_tools:
-            return True
+            return "trusted_tools"
         if revision and action.get("grant") == mcp_grant(server, operation, tool, revision):
             if self._remembered(action):
-                return True
+                return "session"
         if operation != "list":
-            return False
+            return None
         standing = f"mcp {server} "
         session = mcp_grant(server, "list", revision=revision).removesuffix("list")
-        return any(key.startswith(standing) for key in self.trusted_tools) or bool(
-            revision and any(key.startswith(session) for key in self.grants)
-        )
+        if any(key.startswith(standing) for key in self.trusted_tools):
+            return "trusted_tools"
+        if revision and any(key.startswith(session) for key in self.grants):
+            return "session"
+        return None
 
     def forget_mcp_server(self, server: str, *, trusted: bool = False) -> list[str]:
         """Drop the session's answers for every declaration of ``server``; with
@@ -2021,10 +2026,17 @@ class PolicyState:
         self.pending.clear()
         self.strict = bool(strict)
 
-    def classify(self, action: dict, restorable=None):
+    def classify(self, action: dict, restorable=None, *, inspect_command=None):
         """The fixed-rule label of a prepared action (classifier.Verdict), or None for
         a hook, which runs a program the user configured."""
         if "hook" in action:
+            if inspect_command:
+                classifier.classify(
+                    "shell",
+                    action["call"]["arguments"],
+                    self.workspace,
+                    inspect_command=inspect_command,
+                )
             return None
         call = action["call"]
         arguments = call.get("arguments")
@@ -2035,7 +2047,12 @@ class PolicyState:
         if isinstance(env, dict) and isinstance(env.get("TMPDIR"), str) and env["TMPDIR"]:
             temp.append(env["TMPDIR"])
         verdict = classifier.classify(
-            call["name"], arguments, self.workspace, temp_dirs=temp, restorable=restorable
+            call["name"],
+            arguments,
+            self.workspace,
+            temp_dirs=temp,
+            restorable=restorable,
+            inspect_command=inspect_command,
         )
         enforcement = (action.get("exec") or {}).get("enforcement") or {}
         if (
@@ -2099,7 +2116,7 @@ class PolicyState:
         self._change(actor)
         self.denied_tools = set(tools)
 
-    def check(self, action: dict, spec: dict | None = None) -> None:
+    def check(self, action: dict, spec: dict | None = None) -> str | None:
         if action.get("fingerprint") != fingerprint(action):
             raise GearFifthError("invalid_arguments", "Action fingerprint is invalid")
         effects = action["effects"]
@@ -2190,12 +2207,39 @@ class PolicyState:
                 raise GearFifthError("policy_denied", "Read-only isolation forbids file changes")
             if not self.enforcement.get("network") and "network" in effects:
                 raise GearFifthError("policy_denied", "Network access is disabled")
+        command = _command_text(action)
+        if command and self.command_restrictions:
+            rule = classifier.command_restriction(
+                command, self.workspace, action["cwd"], self.command_restrictions
+            )
+            if rule == "deny":
+                raise GearFifthError("policy_denied", "Blocked by command_rules.deny")
+            if rule == "ask":
+                if self.enforcement.get("kind") == "os":
+                    raise GearFifthError(
+                        "policy_denied",
+                        "command_rules.ask requires approval. " + SANDBOX_ASKS_NOTHING,
+                    )
+                return rule
+        # Only a literal foreground command at the workspace root can earn an
+        # exception to Ask. No normalization, wrappers, extra arguments or redirects.
+        if (
+            command in self.command_allow
+            and action["call"]["name"] == "shell"
+            and action["cwd"] == str(self.workspace)
+            and self.approval == "remember"
+            and self.enforcement.get("kind") == "host"
+            and execution["command"].get("program") == "/bin/sh"
+            and execution["command"].get("args") == ["-c", command]
+        ):
+            return "allow"
+        return None
 
-    def evaluate(self, action: dict, spec: dict, *, restorable=None) -> dict:
+    def evaluate(self, action: dict, spec: dict, *, restorable=None, include_source=False) -> dict:
         """Allow, refuse or ask. ``restorable`` (from undo) says which paths /undo can
         put back, so deleting only those is not marked as destructive."""
         try:
-            self.check(action, spec)
+            rule = self.check(action, spec)
         except GearFifthError as error:
             return {"decision": "deny", "error": error.to_dict()}
         if action["effects"] == ["read"]:
@@ -2208,9 +2252,25 @@ class PolicyState:
         # A destructive action, or a command the rules cannot see through, is asked on
         # Ask and under Auto, remembered answers included. Sandbox mode asks nothing: its
         # sandbox holds what a command does, and what it cannot hold is refused.
-        verdict = self.classify(action, restorable)
-        marked = always_asked(verdict)
         sandboxed = self.enforcement.get("kind") == "os"
+        inspect = (self.approval == "auto" or rule == "allow") and not sandboxed
+        noted = None
+
+        def inspect_command(words, paths):
+            # Each parsed command can name a protected file, even when nested
+            # inside printed text. Keep the first reason for the approval.
+            nonlocal noted
+            if noted is None:
+                noted = _command_note(self.workspace, words, paths)
+
+        verdict = self.classify(
+            action, restorable, inspect_command=inspect_command if inspect else None
+        )
+        # A temporary undo snapshot can soften a deletion for this task. It
+        # must never turn a saved command into a standing grant to delete.
+        if rule == "allow" and restorable is not None and always_asked(self.classify(action)):
+            rule = None
+        marked = always_asked(verdict)
         # A workspace script the rules cannot read is pinned by its content instead:
         # never run by Auto alone, but "s" covers it while the script is unchanged.
         pinned = (
@@ -2229,23 +2289,26 @@ class PolicyState:
             and (action.get("bindings") or {}).get("job_enforcement") != self.enforcement
             else None
         )
-        # Auto runs commands on this computer: one that reaches a protected file, or
-        # makes another tool run a program later, is asked too.
-        noted = (
-            auto_note(self.workspace, action) if self.approval == "auto" and not sandboxed else None
-        )
         # An MCP use is asked unless the user allowed it; Auto also offers s for it.
         mcp = mcp_use(action)
         if mcp is not None:
-            allowed = self._mcp_allowed(action, *mcp)
+            source = self._mcp_permission(action, *mcp)
+            allowed = source is not None
         elif sandboxed:
+            source = "sandbox"
             allowed = True
         elif pinned:
+            source = "session"
             allowed = self.approval in {"remember", "auto"} and self._remembered(action)
+        elif rule == "allow":
+            source = "command_rules.allow"
+            allowed = True
+        elif self.approval == "auto":
+            source = "auto"
+            allowed = True
         else:
-            allowed = self.approval == "auto" or (
-                self.approval == "remember" and self._remembered(action)
-            )
+            source = "session"
+            allowed = self.approval == "remember" and self._remembered(action)
         # A tool the user trusts by name is still asked when it cannot be undone, such
         # as one whose name says it deletes; the question says why.
         trusted = (
@@ -2256,7 +2319,9 @@ class PolicyState:
         )
         if marked and not pinned and (mcp is not None or not sandboxed):
             allowed = False
-        if later is None and outside is None and noted is None and allowed:
+        if rule != "ask" and later is None and outside is None and noted is None and allowed:
+            if include_source:
+                return {"decision": "allow", "permission_source": source}
             return {"decision": "allow"}
         if sandboxed:
             notes = [
@@ -2273,10 +2338,15 @@ class PolicyState:
             ]
             error = GearFifthError("policy_denied", "\n".join(notes))
             return {"decision": "deny", "error": error.to_dict()}
+        if self.deny_unapproved:
+            reason = "command_rules.ask requires approval" if rule == "ask" else "Approval required"
+            error = GearFifthError("policy_denied", reason + " but --deny-unapproved is active")
+            return {"decision": "deny", "error": error.to_dict()}
         notes = [
             note
             for note in (
                 classification_note(verdict),
+                "Approval required by command_rules.ask" if rule == "ask" else None,
                 trusted,
                 later,
                 outside,
@@ -2293,6 +2363,8 @@ class PolicyState:
         # files cannot be read (script_files), so none is offered for them.
         remember = (
             (self.approval == "remember" or self.approval == "auto" and (mcp is not None or pinned))
+            and rule != "ask"
+            and noted is None
             and later is None
             and (pinned or not marked)
             and script_files(self.workspace, action) is not None
@@ -2312,6 +2384,8 @@ class PolicyState:
             # One line each, shown with the question by every frontend that shows notes.
             request["notes"] = notes
         self.pending[request["id"]] = request
+        if include_source and rule == "ask":
+            return {"decision": "ask", "request": request, "permission_source": "command_rules.ask"}
         return {"decision": "ask", "request": request}
 
     def resolve(self, request_id: str, action: dict, response: dict, actor: str = "user") -> None:

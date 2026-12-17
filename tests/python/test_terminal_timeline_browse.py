@@ -10,7 +10,13 @@ from activity_fixtures import Recorder, at
 from prompt_toolkit.keys import Keys
 from test_terminal_interactive import DRIVER, PtyClient
 from test_terminal_panel import ALL, WIDTH, Controls, Result, panel_for, texts
-from test_terminal_panel_resume import FIRST, WAIT_FOR_SESSIONS, open_saved, save_session
+from test_terminal_panel_resume import (
+    FIRST,
+    WAIT_FOR_SESSIONS,
+    fold_tasks,
+    open_saved,
+    save_session,
+)
 from test_terminal_panel_screen import ASK_DRIVER, ESC, F3, MANY_DRIVER, PANEL, click
 from test_terminal_screen import box_open, decline
 
@@ -407,7 +413,7 @@ def test_earlier_task_has_its_own_search_edges_and_escape_restores_the_live_posi
     panel.enter()
     panel.move(-10)
     position = panel.view.position()
-    panel.open_page("session")
+    panel.open_page("track", "history")
     panel.act(("past", 0))
     assert panel.view.chosen == "event:old:0" and panel.view.review_at is None
     panel.edge("last")
@@ -428,19 +434,19 @@ def test_earlier_task_has_its_own_search_edges_and_escape_restores_the_live_posi
     panel.escape()
     assert panel.view.chosen == "event:old:35"
     panel.escape()
-    assert panel.view.page == "session" and panel.view.chosen == "past:0"
+    assert panel.view.page == "track" and panel.view.chosen == "past:0"
     panel.escape()
     # The current task changed while the reader was away. Return to its live end.
     assert panel.view.follow and panel.view.chosen == "event:file:29"
 
     panel.move(-10)
     assert panel.view.position() == position
-    panel.open_page("session")
+    panel.open_page("track", "history")
     panel.act(("past", 0))
     panel.open_page("rules")
     panel.escape()
     assert panel.view.position() == position
-    panel.open_page("session")
+    panel.open_page("track", "history")
     panel.act(("current-timeline",))
     assert panel.view.page is None and panel.view.chosen == "event:file:29" and panel.view.follow
 
@@ -585,7 +591,8 @@ def test_archived_search_and_return_to_current_from_a_real_saved_session(tmp_pat
     client = open_saved(tmp_path, ("--resume", FIRST))
     try:
         client.until_condition(lambda: "Read current.py" in panel_text(client, columns))
-        client.send("draft" + F3 + "4")
+        client.send("draft")
+        fold_tasks(client)
         client.until_condition(lambda: "Earlier task" in panel_text(client, columns))
 
         def press_words(words):
@@ -595,7 +602,7 @@ def test_archived_search_and_return_to_current_from_a_real_saved_session(tmp_pat
             click(client, row.rindex(words), y)
 
         press_words("Earlier task")
-        client.until_condition(lambda: "All tasks" in panel_text(client, columns))
+        client.until_condition(lambda: "▾ 1  Earlier task" in panel_text(client, columns))
 
         def selected():
             return next(
@@ -617,7 +624,7 @@ def test_archived_search_and_return_to_current_from_a_real_saved_session(tmp_pat
         client.until_condition(lambda: selected() == first)
         client.send("\x05")
         client.until_condition(lambda: "Task completed" in selected())
-        assert "All tasks" in panel_text(client, columns)
+        assert "▾ 1  Earlier task" in panel_text(client, columns)
         client.send("/current.py")
         client.until_condition(lambda: "No matching steps" in panel_text(client, columns))
         client.send("\x15archive.py\r")
@@ -628,14 +635,14 @@ def test_archived_search_and_return_to_current_from_a_real_saved_session(tmp_pat
 
         client.send(F3)
         client.until_condition(lambda: "Ctrl-G browse" in panel_text(client, columns))
-        press_words("All tasks")
-        client.until_condition(lambda: "Current task" in panel_text(client, columns))
+        press_words("Earlier task")
+        client.until_condition(lambda: "Export latest task" in panel_text(client, columns))
         assert "Esc back" in panel_text(client, columns)
         client.send("\r")
-        client.until_condition(lambda: "All tasks" in panel_text(client, columns))
+        client.until_condition(lambda: "▾ 1  Earlier task" in panel_text(client, columns))
         assert "Find  archive" not in panel_text(client, columns)
-        press_words("All tasks")
-        client.until_condition(lambda: "Current task" in panel_text(client, columns))
+        press_words("Earlier task")
+        client.until_condition(lambda: "Export latest task" in panel_text(client, columns))
         press_words("Current task")
         client.until_condition(lambda: "Read current.py" in panel_text(client, columns))
         assert "› " in next(
@@ -663,13 +670,14 @@ def test_archived_controls_keep_a_different_live_task_and_draft_intact(tmp_path)
         client.until_condition(lambda: "Task completed" in panel_text(client, columns))
         client.send("slow job\r")
         client.until("STREAM_READY")
-        client.send("unsent update" + F3 + "4")
+        client.send("unsent update")
+        fold_tasks(client)
         client.until_condition(lambda: "Earlier task" in panel_text(client, columns))
         y, row = next(
             (i, row) for i, row in enumerate(client.screen()) if "Earlier task" in row[-PANEL:]
         )
         click(client, row.rindex("Earlier task"), y)
-        client.until_condition(lambda: "All tasks" in panel_text(client, columns))
+        client.until_condition(lambda: "▾ 1  Earlier task" in panel_text(client, columns))
         client.send("\t\x1b[Z\x04\x03")
         client.until_condition(lambda: "Ctrl-G browse" in panel_text(client, columns))
         client.send("!")
@@ -832,7 +840,7 @@ def test_track_reopens_recorded_command_output_after_continue_without_reexecutio
         client.until_condition(
             lambda: any("Resumed session" in line for line in chat()), timeout=15
         )
-        client.send("draft" + F3 + "1vv")
+        client.send("draft" + F3 + "vvv")
         client.until_condition(lambda: "· runs" in panel_text(client, columns))
         y, row = next(
             (y, row)
@@ -890,6 +898,10 @@ def test_track_rejections_keep_distinct_choices_and_never_use_a_later_live_chat_
         model.feed(event)
     activity = model.snapshot_for_terminal(at(3))
     failures = [step for step in activity.timeline if step.mark == "failed"]
+    expanded = activity.chapters[0].expanded_steps(activity.timeline)
+    assert [row.timeline_key for row in expanded if row.mark == "failed"] == [
+        step.key for step in failures
+    ]
     assert [step.timeline_key for step in activity.steps] == [
         *(step.key for step in failures),
         None,
@@ -943,7 +955,7 @@ def test_click_and_enter_open_their_own_rejected_track_rows_after_continue(tmp_p
                     session.append(event["kind"])
         (client.project / "sessions-ready").touch()
         client.until_condition(lambda: "Task completed" in side())
-        client.send("unsent draft" + F3 + "1vvv")
+        client.send("unsent draft" + F3 + "vvvv")
         client.until_condition(lambda: "· failures" in side() and "invalid arguments" in side())
         y, row = next(
             (y, row) for y, row in enumerate(client.screen()) if "invalid arguments" in row[-PANEL:]
@@ -954,7 +966,7 @@ def test_click_and_enter_open_their_own_rejected_track_rows_after_continue(tmp_p
         )
         assert "Show in chat" not in side() and "Esc back" in side()
 
-        client.send("1")
+        client.send("v")
         client.until_condition(lambda: "· failures" in side())
         for _ in range(len(side().splitlines())):
             if "path not found" in selected():

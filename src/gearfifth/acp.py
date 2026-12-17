@@ -35,7 +35,7 @@ from .tasks import wait_for_task
 # What an editor offers as the approval modes: one command and one line each.
 APPROVAL_COMMANDS = (
     ("ask", "Ask before every change or command"),
-    ("auto", "Run on this computer, asking only before destructive actions"),
+    ("auto", "Run locally, asking about destructive or unknown actions"),
     ("sandbox", "Never ask; run commands in the OS sandbox, which can change only this folder"),
 )
 

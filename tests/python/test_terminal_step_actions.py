@@ -1,5 +1,6 @@
 """Live controls in an individual Activity timeline inspector."""
 
+import asyncio
 import json
 from dataclasses import replace
 
@@ -10,6 +11,7 @@ from test_terminal_timeline_browse import panel_text
 
 from gearfifth.activity import Hold, TaskRow
 from gearfifth.activity_timeline import TimelineStep
+from gearfifth.panel_controls import Result
 
 
 class Scoped(Controls):
@@ -266,7 +268,9 @@ def test_step_note_and_hold_one_step_resume_work_in_the_terminal(tmp_path):
         client.send("unsent draft")
         click_panel(client, "Read alpha.txt")
         click_panel(client, "Note about this step")
-        client.send("Check that copy again\r")
+        client.send("Check that" + F3)
+        client.until_condition(lambda: "F3 edit note" in panel_text(client, columns))
+        client.send(F3 + " copy again\r")
         client.until_condition(
             lambda: any(
                 row.get("type") == "user_steering"
@@ -275,6 +279,10 @@ def test_step_note_and_hold_one_step_resume_work_in_the_terminal(tmp_path):
                 for row in journal(client)
             )
         )
+        # Sending the note selects its follow-up prompt. Reopen the original
+        # prompt before using the controls on its Task started row.
+        client.until_condition(lambda: "Note from you" in panel_text(client, columns))
+        click_panel(client, "Read the files")
         click_panel(client, "Task started")
         click_panel(client, "Hold before next step")
         client.until_condition(lambda: "Hold requested" in panel_text(client, columns))
@@ -282,6 +290,9 @@ def test_step_note_and_hold_one_step_resume_work_in_the_terminal(tmp_path):
         assert not any(row["type"] == "task_held" for row in journal(client))
         (client.project / "continue.fixture").touch()
         client.until_condition(lambda: "Time on hold" in panel_text(client, columns))
+        # Both hold receipts belong to the follow-up.
+        click_panel(client, "Note from you")
+        click_panel(client, "Task put on hold")
         click_panel(client, "Run one step")
         # Wait for the second hold to be drawn. Its Resume button belongs to a
         # different journal receipt than the first, even at the same coordinates.
@@ -346,3 +357,88 @@ def test_long_command_keeps_its_pending_and_reached_hold_in_the_same_inspector(t
         client.until("SLOW_DONE", timeout=10)
     finally:
         client.close()
+
+
+async def test_refused_note_keeps_the_text_and_enter_does_not_duplicate_delivery():
+    step = TimelineStep("task:10:call:r", 1250, "read", "Read a.txt", 11, ("r",))
+    panel, controls, _, _ = setup_panel(step)
+    replies = asyncio.Queue()
+    delivered = []
+
+    async def deliver(*args):
+        delivered.append(args)
+        return await replies.get()
+
+    controls.note_step = deliver
+    choose(panel, "note")
+    panel.view.field = "Keep the name"
+    press(panel, "enter", "enter")
+    await asyncio.sleep(0)
+    assert len(delivered) == 1
+    assert panel.view.field == "Keep the name"
+    replies.put_nowait(Result(False, "Busy"))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert panel.view.field == "Keep the name" and panel.view.said == "Busy"
+    press(panel, "enter")
+    replies.put_nowait(Result(True, "Delivered"))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert delivered == [delivered[0]] * 2
+    assert panel.view.field is None and panel.view.said == "Delivered"
+
+
+def test_pasted_note_stays_in_the_panel_and_never_submits_itself():
+    from prompt_toolkit.keys import Keys
+    from test_terminal_timeline_browse import key
+
+    step = TimelineStep("task:10:call:r", 1250, "read", "Read a.txt", 11, ("r",))
+    panel, controls, _, _ = setup_panel(step)
+    choose(panel, "note")
+    key(panel, Keys.BracketedPaste, "Keep café\r\nand\tread it\x00")
+    assert panel.view.field == "Keep café and read it"
+    assert not controls.calls and panel.composer_stub.typed == []
+    press(panel, "enter")
+    assert controls.calls[-1][-1] == "Keep café and read it"
+
+
+async def test_late_success_never_discards_an_edited_or_reopened_note():
+    step = TimelineStep("task:10:call:r", 1250, "read", "Read a.txt", 11, ("r",))
+    panel, controls, _, _ = setup_panel(step)
+    choose(panel, "note")
+    panel.view.field = "Keep"
+    for reopen in (False, True):
+        reply = asyncio.get_running_loop().create_future()
+        controls.note_step = lambda *args: reply
+        press(panel, "enter")
+        assert "Sending" in labels(panel)
+        if reopen:
+            press(panel, "escape")
+            choose(panel, "note")
+            panel.view.field = "Keep!"
+        else:
+            press(panel, "!")
+        reply.set_result(Result(True, "Delivered"))
+        await asyncio.sleep(0)
+        assert panel.view.field == "Keep!"
+        assert panel.view.note_pending is None
+
+
+def test_interrupted_note_keeps_its_original_task_until_explicitly_dropped():
+    step = TimelineStep("task:10:call:r", 1250, "read", "Read a.txt", 11, ("r",))
+    panel, controls, _, _ = setup_panel(step)
+    choose(panel, "note")
+    panel.view.field = "Only for this task"
+    panel.may_browse = lambda: False
+    panel.leave()
+    assert not panel.enter()
+    panel.click(("send",))
+    assert not controls.calls
+    panel.may_browse = lambda: True
+    panel.feed({"seq": 20, "kind": {"type": "user_message", "text": "New task"}})
+    panel.click(("browse",))
+    assert panel.view.browsing and panel.view.field == "Only for this task"
+    press(panel, "enter")
+    assert not controls.calls and "task has ended" in panel.view.said
+    press(panel, "escape")
+    assert panel.view.field is None

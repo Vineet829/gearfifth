@@ -189,6 +189,68 @@ async def test_checkpoint_from_home_requires_explicit_whole_workspace_flag(paths
         await app.close()
 
 
+@pytest.mark.parametrize("resume", [False, True])
+async def test_desktop_history_does_not_trigger_a_snapshot_before_hi(paths, resume, monkeypatch):
+    home, _ = paths
+    desktop = home / "Desktop"
+    desktop.mkdir()
+    first = await runtime(home, desktop)
+    try:
+        point = await first.agent.save_timeline_checkpoint("Desktop", whole_workspace=True)
+        session = first.session.id
+    finally:
+        await first.close()
+
+    options = {"session_id": session, "action": "resume"} if resume else {}
+    app = await runtime(home, desktop, ["Hello"], **options)
+    try:
+        recorder = app.agent.timelines
+
+        def unexpected_save(*args):
+            pytest.fail("A prompt must not capture the whole Desktop")
+
+        monkeypatch.setattr(recorder.index, "save", unexpected_save)
+        assert (await app.send("hi"))["stop"] == "completed"
+        assert len(app.agent.provider.requests()) == 1
+        assert recorder.index.branch(session)["head"] == point
+        with pytest.raises(GearFifthError, match="whole-workspace"):
+            await recorder.start(idle=True)
+    finally:
+        await app.close()
+
+
+async def test_the_desktop_guard_applies_to_a_symlink(paths):
+    from gearfifth.timelines import TimelineRecorder
+
+    home, _ = paths
+    desktop = home / "Desktop"
+    desktop.mkdir()
+    alias = home / "Desktop shortcut"
+    alias.symlink_to(desktop, target_is_directory=True)
+    app = await runtime(home, desktop)
+    try:
+        assert TimelineRecorder(app.session, alias, home=home).broad_scope == "your Desktop folder"
+    finally:
+        await app.close()
+
+
+async def test_desktop_subproject_keeps_automatic_checkpoints(paths):
+    home, _ = paths
+    project = home / "Desktop" / "project"
+    project.mkdir(parents=True)
+    app = await runtime(home, project)
+    try:
+        await app.agent.timelines.start(idle=True)
+    finally:
+        await app.close()
+    again = await runtime(home, project, ["Hello"])
+    try:
+        assert (await again.send("hi"))["stop"] == "completed"
+        assert again.agent.timelines.tree
+    finally:
+        await again.close()
+
+
 async def test_closing_runtime_retains_writer_until_manual_capture_finishes(paths, monkeypatch):
     home, project = paths
     app = await runtime(home, project)

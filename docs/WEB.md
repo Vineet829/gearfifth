@@ -231,25 +231,3 @@ characters, and finding the tool would cost the model an extra turn.
 Web search, a browser, JavaScript rendering, PDF and office documents, and
 downloads into the workspace are not part of `web_fetch`. For browser tasks, see
 [browser tasks](BROWSER.md).
-
-## Verification
-
-```sh
-.venv/bin/python -m pytest tests/python/test_web.py tests/python/test_html_text.py -q
-```
-
-The tests start HTTP and HTTPS servers and a tunnelling proxy on `127.0.0.1`.
-They cover each content type and character set, the exact request headers,
-redirects on the same host and to other hosts, each size and time limit
-(received, decompressed and converted size; download and conversion time),
-compressed bodies with several members, extra bytes or data cut short,
-stopping a fetch during the download and during conversion, paging at small
-output limits, the end line, the marking of server text in failures and what
-the terminal shows of them, a proxy that refuses, address checks with and
-without a typed URL, the address rule with the registry data of Python before
-3.12.4, certificate checks through `SSL_CERT_FILE`, approval scopes, modes and
-isolation. The conversion tests measure that doubling a page about doubles the
-conversion time, that the parser never holds more of a tag than the tag limit,
-and that a tag with many attributes costs memory in proportion to the page,
-not to its attributes. No test contacts a real website. The HTTPS tests make a
-test certificate with the `openssl` command and are skipped when it is missing.

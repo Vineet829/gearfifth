@@ -21,10 +21,9 @@ These commands run locally and do not call a model. `/details N` shows the final
 bounded tool result of a step of the latest task; `/details logs` can recover output
 omitted there.
 
-For an active [background command](BACKGROUND_JOBS.md), use `/jobs <id>` or the
-model's `jobs` tool. Its supervisor publishes verified prefixes while the command
-runs. The normal `/details logs` listing includes the capture once its recording lease is
-released. Both foreground and background output share the same disk quota.
+For an active [background command](BACKGROUND_JOBS.md), use `/jobs <id>`.
+After recording ends, look in `/details logs`. Foreground and background
+commands share the same storage limits.
 
 The model's `output` tool takes `id`, optional `stream` (`stdout` by default),
 optional `query` (case-sensitive literal search), `offset`, and `max_matches`. It returns at most
@@ -57,8 +56,7 @@ output unknown. Without `max_matches`, the tool continues to return a single
   IDs. Moving a workspace changes its scope. Logs survive ordinary session resume
   and fork within that workspace.
 - Keep at most **32 captures per workspace**, including active captures. Before
-  a new capture, remove the oldest inactive captures as necessary. A reader holds
-  a lease so its log cannot be pruned mid-read. Logs are project scoped and have
+  a new capture, Gear Fifth may remove the oldest inactive captures. Logs are project scoped and have
   a lifecycle separate from session deletion. `/details logs forget <id>` deletes one;
   earlier excerpts already saved in conversations remain.
 - Each stream retains its first **8 MiB**, allowing at most **512 MiB of raw logs
@@ -89,25 +87,5 @@ output unknown. Without `max_matches`, the tool continues to return a single
   malformed UTF-8 requires replacement characters. Normal Unicode pages can be
   reconstructed without splitting characters by following `next_offset`.
 
-The parent process owns recording. Sandboxed children receive no extra file
-permissions to reach the log store. Recalled output never substitutes for the
+Sandboxed commands receive no extra access to recorded logs. Recalled output never substitutes for the
 fresh failing test and full-suite verification required by TDD mode.
-
-## Verification
-
-`tests/python/test_execution.py` covers offloaded originals and selective
-recall without re-execution, log bounds and incomplete captures, capacity limits
-on active captures, private parent folders and damaged log metadata.
-`scripts/output_cli.py` exercises host and Seatbelt execution through the actual
-CLI, selective recall, resume, human log browsing, forgetting, unavailable
-storage, and TDD evidence isolation.
-
-These establish recovery contracts. They are not a head-to-head token-saving
-benchmark or proof that every real model will choose an optimal search.
-
-The store lives in `src/gearfifth/execution/logs.py`: `LogStore` handles scope,
-retention, integrity checks, search and paging, and `Recording` handles raw
-capture and atomic publication. Private-folder checks are in
-`execution/storage.py`. The `output` tool is part of the tool registry in
-`src/gearfifth/tools/`, and `/details logs` is a local command in `commands.py`; the store
-does not depend on the terminal UI.

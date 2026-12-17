@@ -60,6 +60,47 @@ def test_a_watch_gets_an_id_and_shows_with_the_rules():
     assert [rule.id for rule in model.snapshot(at(1)).rules] == ["w1", "mine"]
 
 
+def test_duplicate_watches_do_not_fire_twice():
+    model = ActivityModel()
+    assert model.watch(PASSES)
+    assert not model.watch(dict(PASSES, subject=" pytest -q "))
+    assert model.watch(dict(PASSES, value="fails"))
+    assert len(model.snapshot(at(1)).rules) == 2
+
+
+def test_background_notifications_use_job_result_even_if_first_poll_is_after_exit():
+    for exit_code, result in ((0, "passed"), (1, "failed")):
+        log = Recorder()
+        log.ask(0, "Start a job")
+        log.model(1, [("c", "background", {"command": "make"})])
+        log.started(2, "c", "background", "Run: make", effects=("execute", "background"))
+        log.finished(3, "c", output='{"id":"job-0123456789ab","state":"starting"}')
+        model = ActivityModel()
+        for event in ("ends", "passes", "fails"):
+            assert model.watch({"subject": "make", "value": event})
+        for entry in log.events:
+            model.feed(entry)
+        assert not model.fires
+        job = dict(command="make", created_ms=at(2), id="job-0123456789ab", call_id="c")
+        if exit_code:
+            model.jobs([dict(job, state="running")])
+        assert not model.fires
+        final = dict(job, state="exited", exit_code=exit_code, ended_ms=at(5))
+        model.jobs([final])
+        model.jobs([final])
+        assert list(model.fires) == [(at(5), "make ended"), (at(5), "make " + result)]
+        assert not model.snapshot(at(6)).rules[0].on
+
+
+def test_old_removal_cannot_end_a_new_watch():
+    model = ActivityModel()
+    first = model.watch(dict(PASSES))
+    assert model.unwatch(first)
+    second = model.watch({"subject": "notes.txt"})
+    assert second != first and not model.unwatch(first)
+    assert model.unwatch(second)
+
+
 def test_a_command_watch_tells_when_it_passes_for_ten_seconds():
     model = watched(example_events(), 85, [PASSES])  # pytest -q fails at 0:46, passes at 1:24
     shot = model.snapshot(at(85))

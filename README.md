@@ -6,56 +6,53 @@
 
 **Keep up with your coding agent.**
 
-An open-source AI coding agent for the terminal and desktop, with real-time
-visibility into every step, step-level control and parallel timelines.
-It runs on local open-weight models and on hosted providers.
+Gear Fifth is an open-source AI coding agent for the terminal and desktop.
+Follow each prompt through file edits and test runs, pause before a change,
+or try another approach from a checkpoint. Use a local model or a hosted provider.
 
-[![Release 0.3.0](https://img.shields.io/badge/release-0.3.0-1f6fd1)](https://github.com/Vineet829/gearfifth/blob/main/CHANGELOG.md)
-[![MIT license](https://img.shields.io/badge/license-MIT-2ea44f)](https://github.com/Vineet829/gearfifth/blob/main/LICENSE)
-[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776ab)](https://github.com/Vineet829/gearfifth/blob/main/pyproject.toml)
-[![macOS, Linux, WSL2](https://img.shields.io/badge/runs%20on-macOS%20%C2%B7%20Linux%20%C2%B7%20WSL2-555)](https://github.com/Vineet829/gearfifth/blob/main/docs/LINUX_WINDOWS.md)
+[![Release 0.3.0](https://img.shields.io/badge/release-0.3.0-1f6fd1)](CHANGELOG.md)
+[![MIT license](https://img.shields.io/badge/license-MIT-2ea44f)](LICENSE)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776ab)](pyproject.toml)
+[![macOS, Linux, WSL2](https://img.shields.io/badge/runs%20on-macOS%20%C2%B7%20Linux%20%C2%B7%20WSL2-555)](docs/LINUX_WINDOWS.md)
 
-[Install](#install) · [Getting started](#getting-started) · [Features](#features) · [Documentation](#documentation) · [Contributing](#contributing)
+[Install](#install) · [Getting started](#getting-started) · [Activity and Changes](#activity-and-changes) · [Desktop app](#desktop-app) · [Features](#features) · [Documentation](#documentation)
 
-<img src="docs/images/terminal.png" alt="Gear Fifth in a terminal: the conversation on the left, and the Activity panel on the right with each step's time and outcome, a failed test run marked and the plan's progress" width="100%">
+<img src="docs/images/terminal.png" alt="Gear Fifth in the terminal. The agent adds a test for an order at the minimum total, changes the filter from greater than to greater than or equal, and runs two tests. Steps groups these actions under the original prompt." width="100%">
 
 </div>
 
 ## Install
 
-Gear Fifth runs on macOS and Linux, and on Windows inside WSL2. It needs git and
-[uv](https://docs.astral.sh/uv/getting-started/installation/), which also
-provides Python 3.12 or newer when needed.
+Gear Fifth runs on macOS, Linux and Windows through WSL2. Install Git and
+[uv](https://docs.astral.sh/uv/getting-started/installation/). uv can install
+Python 3.12 or newer for you.
+
+**Terminal**
 
 ```sh
 uv tool install git+https://github.com/Vineet829/gearfifth
 ```
 
-To include the desktop app:
+**Terminal and desktop app**
 
 ```sh
 uv tool install --reinstall "gearfifth[app] @ git+https://github.com/Vineet829/gearfifth"
 ```
 
 <details>
-<summary>Desktop app requirements</summary>
+<summary>Desktop requirements, PDF support and updates</summary>
 
-The `app` extra adds Qt for Python with its web engine (PySide6-Essentials,
-PySide6-Addons and PySide6-WebEngine): about 460 MB to download and 1.2 GB on
-disk on macOS, about 260 MB to download on Linux. It installs on macOS 14 or
-newer (Apple silicon and Intel), Linux x86_64 with glibc 2.34 or newer and Linux
-ARM64 with glibc 2.39 or newer; it cannot be installed on macOS 13 or older or on
-older Linux systems (for example Ubuntu 22.04 on ARM64), and Gear Fifth does not
-run on native Windows. Without it, `gearfifth-app` says how to add it. Every
-document format other than PDF needs nothing extra. Sandbox on Linux needs
-bubblewrap 0.12.0 or newer; macOS has its sandbox built in.
+The desktop app uses Qt for Python. It requires macOS 14 or newer on Apple
+silicon or Intel, or Linux with glibc 2.34 or newer on x86_64 or 2.39 or newer
+on ARM64. The Qt packages take about 1.2 GB on disk on macOS.
+
+To read PDFs, use `gearfifth[pdf]` or `gearfifth[app,pdf]` in the second
+command. Run `uv tool upgrade gearfifth` to update or `uv tool uninstall gearfifth`
+to uninstall. Your settings and sessions stay in `~/.gearfifth`.
 
 </details>
 
-`uv tool upgrade gearfifth` updates Gear Fifth and `uv tool uninstall gearfifth`
-removes it; settings and sessions in `~/.gearfifth` are kept. For PDF reading,
-install `gearfifth[pdf]` the same way. To work on Gear Fifth itself, see
-[contributing](https://github.com/Vineet829/gearfifth/blob/main/CONTRIBUTING.md#set-up).
+Working from a checkout? Follow the [local setup guide](CONTRIBUTING.md#set-up).
 
 ## Getting started
 
@@ -64,86 +61,86 @@ cd your-project
 gearfifth
 ```
 
-On first start, Gear Fifth looks for a model server on your machine: Ollama,
-LM Studio, llama.cpp, vLLM, SGLang or mlx-lm. To use a hosted provider, set its
-key (`export OPENROUTER_API_KEY=...`) or run `gearfifth connect`. Then describe a
-task and press Enter. `gearfifth-app` opens the desktop app in the current folder.
+On first launch, Gear Fifth looks for a running local model server. Run
+`gearfifth connect` to choose a model or switch providers.
+[See supported models and setup instructions](docs/MODELS.md).
+
+Use `Tab` to choose a mode. In a project with an order filter, you could try
+these two prompts in the same session.
+
+1. **Plan** — Where does this project filter orders, and which tests cover it?
+2. **Build** — Include orders equal to the minimum total. Add a regression test
+   and run the suite.
+
+## Activity and Changes
+
+Both interfaces have two main tabs. **Activity** shows what the agent did.
+**Changes** shows the resulting file diffs. Switching tabs keeps your place.
+
+| View | What you can inspect |
+| --- | --- |
+| **Activity → Steps** | Open a prompt to review actions, approvals and test results. |
+| **Activity → Timelines** | Review a checkpoint, compare changes or try another approach in a separate workspace. |
+| **Activity → Rules** | Choose when the agent should pause or notify you. |
+| **Changes** | Review session edits and Git's staged and unstaged changes. |
+
+The screenshots show a demo project. **Steps** shows when the agent ran
+the tests. **Changes** shows the fix in `orders.py`, where `>` became `>=`.
+
+### Terminal shortcuts
 
 | Key | Action |
 | --- | --- |
-| `Tab` | Switch between Plan, Build and TDD |
-| `Shift-Tab` | Switch between Ask and Auto |
-| `Enter` during a task | Send a correction that the agent reads before its next step |
-| `Esc` | Stop the running task |
-| `F2` | Show or hide the Activity panel |
-| `Ctrl-\` or `F4` | Open Timelines |
-| `/` | Open the command menu; `/help` lists every command and key |
-
-```sh
-gearfifth --continue          # continue this folder's newest session
-gearfifth --resume            # choose a saved session
-gearfifth --mode plan "Summarise notes.txt" > answer.md
-gearfifth mcp add files -- npx -y @modelcontextprotocol/server-filesystem ~/notes
-```
-
-## Features
-
-- **Real-time activity panel.** Every read, edit, command and approval appears
-  with its timing and outcome. The panel flags failed tests, slow or silent
-  commands and stalled work, and estimates when your input will next be needed.
-- **Checkpoints and parallel timelines.** With Timelines open, every step is
-  saved as a checkpoint. Start a second agent from any checkpoint to try another
-  approach, then compare the two results line by line.
-- **Step-level control.** Pause the agent, run it one step at a time, or set
-  breakpoint-style stop points, for example before a command runs again or when
-  a test run fails twice.
-- **Local-first models.** Local model servers are detected automatically, and the
-  agent handles what smaller models get wrong, such as tool calls written as
-  plain text. Anthropic, OpenAI, OpenRouter, Groq, DeepSeek, Together AI,
-  Fireworks AI and Hugging Face are preconfigured.
-- **Context management.** The conversation stays whole until it nears the
-  model's window. Large command output stays outside the context but remains
-  searchable, and a summary is accepted only when it actually shortens the
-  history.
-- **Enforced test-driven development.** In TDD mode, production edits stay blocked
-  until a test fails, and changes the test does not require are rejected.
-- **Undo for commands.** `/undo` also restores files that the agent's commands
-  deleted or rewrote.
-- **Safeguards in code.** Ask, Auto and operating-system sandbox modes.
-  Irreversible actions require confirmation, also under Auto. See
-  [command isolation](https://github.com/Vineet829/gearfifth/blob/main/docs/ISOLATION.md).
-- **One runtime, every client.** The terminal, the [desktop app](#desktop-app), a
-  [VS Code extension](https://github.com/Vineet829/gearfifth/blob/main/editors/vscode/README.md) and
-  [ACP-compatible editors](https://github.com/Vineet829/gearfifth/blob/main/docs/ACP.md).
-- **MCP, documents and sessions.** [MCP servers](https://github.com/Vineet829/gearfifth/blob/main/docs/MCP.md), PDF and Office
-  documents, and sessions you can resume, fork or export.
+| `Tab` | Cycle through Plan, Build and TDD |
+| `Shift+Tab` | Switch between Ask and Auto |
+| `Enter` during a task | Send a follow-up instruction |
+| `F2` | Show or hide the side panel |
+| `F3` or `Ctrl+G` | Move focus between the message box and the panel |
+| `F4` | Open Timelines directly |
+| `Esc` | Go back in the panel, or stop a running task from the message box |
+| `/help` in the message box | List commands and shortcuts |
 
 ## Desktop app
 
-<img src="docs/images/desktop-app.png" alt="The Gear Fifth desktop app: the conversation in the middle, and the Activity tab on the right with a paused task, Run one step and Resume, and each step's time and outcome" width="100%">
+Run `gearfifth-app` from your project folder. The same modes and permissions
+apply in both interfaces.
 
-`gearfifth-app` opens the same agent in a window, with the same rules and keys.
-Its work panel shows Activity, Plan, Changes, Timelines, background Jobs and
-Usage. See [clients](https://github.com/Vineet829/gearfifth/blob/main/docs/FRONTENDS.md).
+<img src="docs/images/desktop-app.png" alt="Gear Fifth desktop app with the session list, the completed order filter task and the Changes tab showing the one-line fix in orders.py." width="100%">
+
+## Features
+
+- **Step controls.** Pause a task, advance one step or resume. Open a
+  background command to read its output or request a stop.
+- **[Test-driven development](docs/TDD.md).** TDD mode requires a failing test
+  before production edits. Gear Fifth then runs the focused test and the suite.
+- **[Permissions](docs/ISOLATION.md).** Ask and Auto run commands on the host.
+  Auto prompts for unrecognized programs and other flagged actions. Use
+  `/sandbox` for operating-system isolation on supported systems.
+- **[Session history and undo](docs/UNDO.md).** Run `gearfifth --continue` to
+  reopen the latest session in this folder or `gearfifth --resume` to choose
+  one. Use `/undo list` to review what you can restore.
+- **[Tools and integrations](docs/MCP.md).** Connect MCP servers, work with
+  [documents](docs/DOCS_MODE.md), or use Gear Fifth through
+  [VS Code](editors/vscode/README.md) or an [ACP client](docs/ACP.md).
 
 ## Documentation
 
 | Guide | What it covers |
 | --- | --- |
-| [Connecting models](https://github.com/Vineet829/gearfifth/blob/main/docs/MODELS.md) | Local servers, hosted services and keys |
-| [Clients](https://github.com/Vineet829/gearfifth/blob/main/docs/FRONTENDS.md) | The terminal, the Activity panel, the desktop app and editors |
-| [Command isolation](https://github.com/Vineet829/gearfifth/blob/main/docs/ISOLATION.md) | Ask, Auto and Sandbox |
-| [Undo and checkpoints](https://github.com/Vineet829/gearfifth/blob/main/docs/UNDO.md) | `/undo`, Timelines and trying another approach |
-| [Changelog](https://github.com/Vineet829/gearfifth/blob/main/CHANGELOG.md) | What this release contains |
-| [Known limits](https://github.com/Vineet829/gearfifth/blob/main/docs/KNOWN_LIMITS.md) | What this release does not do, and what has not been verified end to end |
-| [All documentation](https://github.com/Vineet829/gearfifth/blob/main/docs/README.md) | Every guide and reference, one line each |
+| [Connecting models](docs/MODELS.md) | Local servers, hosted providers and keys |
+| [Terminal and desktop](docs/FRONTENDS.md) | Controls, panels, shortcuts and settings |
+| [Background commands](docs/BACKGROUND_JOBS.md) | Running commands, logs and stopping a job |
+| [Command isolation](docs/ISOLATION.md) | Approval policies and sandbox boundaries |
+| [Undo and checkpoints](docs/UNDO.md) | Recovery, branches and comparisons |
+| [Known limits](docs/KNOWN_LIMITS.md) | Limitations and unverified workflows |
+| [Changelog](CHANGELOG.md) | Released and unreleased changes |
+| [All guides](docs/README.md) | Complete documentation index |
 
 ## Contributing
 
-See [contributing](https://github.com/Vineet829/gearfifth/blob/main/CONTRIBUTING.md),
-the [security policy](https://github.com/Vineet829/gearfifth/blob/main/SECURITY.md) and
-the [code of conduct](https://github.com/Vineet829/gearfifth/blob/main/CODE_OF_CONDUCT.md).
+See the [contribution guide](CONTRIBUTING.md), [security policy](SECURITY.md)
+and [code of conduct](CODE_OF_CONDUCT.md).
 
 ## License
 
-[MIT](https://github.com/Vineet829/gearfifth/blob/main/LICENSE)
+[MIT](LICENSE)

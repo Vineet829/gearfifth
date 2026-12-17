@@ -43,7 +43,7 @@ def _record(info: dict) -> dict:
     return {key: info.get(key) for key in _RECORD}
 
 
-def _listed(store) -> dict:
+def listed_jobs(store) -> dict:
     """Every job, newest first, within the bound of a command's output: past it, the
     oldest that ended are left out. One record that cannot be read hides no other."""
     unreadable: list[str] = []
@@ -55,7 +55,7 @@ def _listed(store) -> dict:
     return {"jobs": jobs, "truncated": truncated, "unreadable": len(unreadable)}
 
 
-def _output(store, identifier: str, stream: str, offset: int) -> dict:
+def job_output(store, identifier: str, stream: str, offset: int) -> dict:
     return {
         "job": _record(store.get(identifier)),
         "output": store.read_output(identifier, stream, offset, redact=True),
@@ -85,9 +85,9 @@ class ServerJobs:
         if action == "output":
             stream = string(params, "stream", maximum=6)
             offset = integer(params, "offset", 0, 0, STREAM_LIMIT)
-            read = lambda: _output(store, identifier, stream, offset)  # noqa: E731
+            read = lambda: job_output(store, identifier, stream, offset)  # noqa: E731
         else:
-            read = lambda: _listed(store)  # noqa: E731
+            read = lambda: listed_jobs(store)  # noqa: E731
         async with self.reader:
             result = await read_in_worker(read)
         if self.server._require_runtime() is not runtime:

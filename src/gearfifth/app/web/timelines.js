@@ -120,8 +120,13 @@ function graphInk(model, offset, rows, selected, h) {
   const count = Math.min(model.count, 6);
   const anchor = model.lane.get(model.byId.get(selected)?.session) || 0;
   const firstLane = Math.max(0, Math.min(anchor - count + 1, model.count - count));
-  const width = count * 12 + 10;
-  const x = (s) => 10 + 12 * ((model.lane.get(s) || 0) - firstLane);
+  // The dots stand as far from the frame's edge as from the titles, which start 6 past the
+  // drawing (their padding in app.css): SIDE on each side of the lanes, 12 between lanes.
+  const SIDE = 18;
+  const width = 2 * SIDE + 12 * (count - 1) - 6;
+  const lane = (s) => (model.lane.get(s) || 0) - firstLane;
+  const x = (s) => SIDE + 12 * lane(s);
+  const outside = (s) => lane(s) < 0 || lane(s) >= count;
   const y = (i) => h * (i - offset + 0.5);
   const height = h * rows.length;
   const svg = svgNode("svg", {
@@ -146,7 +151,7 @@ function graphInk(model, offset, rows, selected, h) {
       px = x(parent.session),
       cy = y(i),
       py = Math.min(height, y(to));
-    if ((cx < 0 && px < 0) || (cx > width && px > width)) continue;
+    if (outside(child.session) && outside(parent.session) && lane(child.session) < 0 === lane(parent.session) < 0) continue;
     if (cx === px) stroke(child.session, `M${cx} ${Math.max(0, cy)}V${py}`);
     else {
       if (cy >= 0) stroke(child.session, `M${cx} ${cy}C${cx} ${cy + 16} ${px} ${cy + 6} ${px} ${cy + 23}`);
@@ -164,8 +169,8 @@ function graphInk(model, offset, rows, selected, h) {
       })
     );
   rows.forEach((n, i) => {
+    if (outside(n.session)) return;
     const cx = x(n.session);
-    if (cx < 0 || cx > width) return;
     svg.append(
       svgNode("circle", {
         class: color(n.session, model.lane),
@@ -209,9 +214,11 @@ export class TimelinePanel {
     this.submission = null;
     this.comparison = null;
     this.step = null;
+    this.groupedSteps = false;
     this.stopTarget = null;
     this.drafts = new Map();
     this.graphKey = "";
+    this.showAll = false;
     this.receiptKey = "";
     this.navigationSerial = null;
     this.signature = "";
@@ -252,9 +259,13 @@ export class TimelinePanel {
     const nodes = data.nodes || [],
       heads = data.heads || [];
     this.heads = new Map(heads.map((h) => [h.session, h]));
-    const graphKey = JSON.stringify([scope, nodes.length, nodes[0]?.id, heads.map((h) => [h.session, h.node])]);
+    const graphKey = JSON.stringify([scope, this.showAll, nodes.length, nodes[0]?.id, heads.map((h) => [h.session, h.node])]);
     if (this.graphKey !== graphKey) {
-      this.model = layoutGraph(nodes);
+      this.hasActivity = nodes.some((n) => n.activity_only);
+      const visible = this.showAll || !this.hasActivity ? nodes : nodes
+        .filter((n) => !n.activity_only)
+        .map((n) => ({ ...n, parent: n.summary_parent ?? n.parent }));
+      this.model = layoutGraph(visible);
       this.graphKey = graphKey;
     }
     const current = this.heads.get(scope);
@@ -327,6 +338,10 @@ export class TimelinePanel {
     if (!id) {
       this.stepNotice = "No saved checkpoint " + request.direction + " this step.";
       this.link = null;
+      return;
+    }
+    if (!this.showAll && data.nodes?.some((n) => n.id === id && n.activity_only)) {
+      this.setDetail(true);
       return;
     }
     if (!this.model.byId.has(id)) {
@@ -578,6 +593,12 @@ export class TimelinePanel {
           const find = this.button("Find", "find", () => this.openFind());
           find.setAttribute("aria-label", "Find checkpoint");
           find.setAttribute("aria-expanded", String(this.findQuery !== null));
+          if (this.hasActivity && this.findQuery === null) {
+            heading.append(this.button(this.showAll ? "Summary" : "Show all", "detail", () => {
+              this.setDetail(!this.showAll);
+              this.focus("detail");
+            }));
+          }
           heading.append(find);
         }
         const save = this.button(
@@ -736,10 +757,11 @@ export class TimelinePanel {
         () => this.editTask("start", n.id, "From " + this.checkpointContext(n)),
         "primary"
       ),
-      this.button("View steps", "steps", () => {
+      this.button("Checkpoint activity", "steps", () => {
         this.step = n.id;
+        this.groupedSteps = !this.showAll && Boolean(n.summary_parent);
         this.navigate("steps", "back");
-        this.message("steps", { checkpoint: n.id });
+        this.message("steps", { checkpoint: n.id, ...(this.groupedSteps ? { grouped: true } : {}) });
       })
     );
     if (parent)
@@ -757,7 +779,7 @@ export class TimelinePanel {
         Boolean(data.busy)
       ),
       this.button(
-        "Open new branch",
+        "Create & switch",
         "rewind",
         () => this.message("fork", { checkpoint: n.id, switch: true }),
         "plain",
@@ -808,7 +830,17 @@ export class TimelinePanel {
     this.body.append(bar);
   }
 
+  setDetail(all) {
+    if (!all) {
+      const point = this.model.byId.get(this.checkpoint);
+      if (point?.activity_only) this.checkpoint = point.summary_parent ?? point.parent;
+    }
+    this.showAll = all;
+    this.update(this.body, this.data, this.scope, this.controls, this.failure);
+  }
+
   openFind() {
+    if (this.hasActivity && !this.showAll) this.setDetail(true);
     if (this.findQuery === null) {
       this.findQuery = "";
       this.paint(true);
@@ -1158,12 +1190,12 @@ export class TimelinePanel {
     const n = this.model.byId.get(this.step);
     this.body.append(
       this.backButton("Back to checkpoint"),
-      this.title("Checkpoint steps"),
+      this.title("Checkpoint activity"),
       this.note(n ? this.checkpointContext(n) : "Saved checkpoint")
     );
     const result = this.data.steps;
-    if (result?.node !== this.step) {
-      this.body.append(this.note(this.data.notice || "Loading steps…"));
+    if (result?.node !== this.step || Boolean(result.grouped) !== this.groupedSteps) {
+      this.body.append(this.note(this.data.notice || "Loading checkpoint activity…"));
       return;
     }
     if (!result.steps?.length) this.body.append(this.note("No completed steps in this checkpoint."));
@@ -1391,7 +1423,7 @@ export class TimelinePanel {
       this.focus("stop");
       return;
     }
-    this.send({ type: "work_close" });
+    this.send(this.fromActivity ? { type: "work", view: "activity" } : { type: "work_close" });
   }
 
   paintApproval(approval) {

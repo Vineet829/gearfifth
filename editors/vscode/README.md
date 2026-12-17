@@ -34,7 +34,7 @@ server.
 
 Enter sends a task; Shift+Enter adds a newline. Tab cycles Plan, Build and TDD.
 The approval list next to the mode offers Ask (asks before every change or
-command), Auto (runs on this computer and asks only before destructive actions)
+command), Auto (runs locally and asks about destructive or unknown actions)
 and Sandbox (never asks; commands run in the OS sandbox, which can change only
 this folder); each option's tooltip says so. Stop or Escape cancels active work. Slash
 commands use Gear Fifth's shared parser. **Gear Fifth: Add Selection to Draft** copies the

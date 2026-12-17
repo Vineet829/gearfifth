@@ -1,10 +1,11 @@
 # Durable task plans
 
-The task plan is drawn in the conversation as a checklist as it changes, and the
-desktop app's work panel has a Plan tab; clients read it with the line protocol's
-`inspect` method (view `plan`). Reading it is local: it makes no model request and
-does not append a session event. The board includes step status, stable
-identifiers, dependencies, owner labels and optional evidence. `/details changes`
+The task plan appears in the conversation as it changes. Click the plan
+progress bar in Activity to open the full checklist in the desktop app or
+terminal. Clients read the plan locally with the line protocol’s `inspect`
+method (view `plan`), without a model request or a new session event. The board
+includes step status, stable identifiers, dependencies, owner labels and optional
+evidence. `/details changes`
 separately inspects recorded file changes.
 
 `/plan`, like `/mode plan`, switches the agent into read-only Plan mode, and takes
@@ -85,12 +86,9 @@ byte bound also applies when individual fields fit their character limits.
 
 ## Persistence and API
 
-`plan_updated` is an existing version-1 session event. Current updates retain the
-normalized board in that event; older `{text,status}` events still load. Resume
-reconstructs the board without replaying tools. A fork reconstructs the board from
-its selected completed-task prefix. Rewind removes updates and evidence sources
-from the rewound task; the preceding board becomes current. Compaction shortens
-model context while leaving the durable board intact.
+Resume restores the saved board without rerunning tools. A fork shows the
+board at the selected task. Rewinding a task also removes its updates and
+evidence. Conversation summaries leave the saved board intact.
 
 `agent.plan_status()` returns an independent dictionary:
 
@@ -109,15 +107,3 @@ Each evidence entry is either `{kind: "model_reported", text}` or
 `null`; an absent board has `steps: []`. Reading or modifying the returned
 dictionary cannot alter the live board. The board does not add itself to prompts
 or make background model requests.
-
-## Validation and request overhead
-
-`tests/python/test_plans.py` checks legacy calls, stable IDs after reordering,
-atomic rejection, dependency validation, truthful failed-tool evidence, aggregate
-UTF-8 bounds, local commands, compaction, resume, fork and rewind. It uses scripted
-model replies and a real local command result; no native model was called.
-
-The base `update_plan` definition is 721 bytes of canonical JSON. While the current
-task has a versioned board, the optional condition brings this to 848 bytes.
-A new success receipt includes 33 bytes for its version. Older journal receipts
-replay their original text. Inspection makes zero model calls.

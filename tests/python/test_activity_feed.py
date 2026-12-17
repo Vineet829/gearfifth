@@ -197,6 +197,32 @@ def test_a_row_is_made_once_and_a_view_that_opens_again_costs_none(monkeypatch):
     assert len(made) == first["count"]
 
 
+def test_followup_offsets_match_the_sent_rows_for_live_and_archived_prompts():
+    recorder = Recorder()
+    recorder.ask(0, "Check")
+    recorder.add(
+        2, {"type": "user_steering", "task": 1, "by": "user", "text": "Test first\nprivate details"}
+    )
+    recorder.add(2, {"type": "user_steering", "task": 1, "by": "user", "text": "Test first"})
+    recorder.add(2, {"type": "steering_applied", "messages": [2, 3]})
+    feed = feed_of(recorder.events)
+    view = View(1)
+    packet = feed.packet(view, FACTS, T0 + 2000, first=True)
+    offsets = [[1, "Test first"], [2, "Test first"]]
+    assert packet["task"]["followups"] == offsets
+    assert "private details" not in json.dumps(packet)
+    assert feed.model.prompt_text(dict(packet["rows"])[1]["key"]) == "Test first\nprivate details"
+    for i, _ in offsets:
+        assert dict(packet["rows"])[i]["text"] == "You sent guidance"
+    recorder.ended(3)
+    recorder.ask(4, "Next")
+    for event in recorder.events[-2:]:
+        stream(feed, event)
+    packet = feed.packet(view, FACTS, T0 + 4000)
+    assert packet["earlier"][0]["followups"] == offsets
+    assert feed.packet(View(2, 0), FACTS, T0 + 4000, first=True)["task"]["followups"] == offsets
+
+
 def test_a_new_task_resets_the_view_and_the_task_before_is_earlier():
     recorder = recorded(6)
     feed, view, page = feed_of(recorder.events), View(1), Page()
@@ -219,7 +245,14 @@ def test_a_new_task_resets_the_view_and_the_task_before_is_earlier():
     ]
     page.take(packet)
     assert page.listed() == rows_of(feed)
-    before = feed.packet(View(2, 0), FACTS, T0, first=True)
+    archived = View(2, 0)
+    before = feed.packet(archived, FACTS, T0, first=True)
+    assert before["latest"] == packet["task"]
+    recorder.ended(61)
+    stream(feed, recorder.events[-1])
+    update = feed.packet(archived, FACTS, T0 + 61_000)
+    assert update["latest"]["ended_ms"] is not None
+    assert "reset" not in update and "rows" not in update
     assert before["now"] is None and before["task"]["steps"] == 6
     assert before["task"]["ended_ms"] - before["task"]["started_ms"] == 8_000
     commands = [row["command"] for _, row in before["rows"] if "command" in row]
@@ -415,3 +448,20 @@ def test_the_words_beside_the_rows_stay_short():
         sentences = [now["headline"], *now["lines"], *now["eye"], *now["still_open"]]
         sentences += [now["rules"][0]["subject"], now["rules"][0]["words"]]
         assert max(map(len, sentences)) == 240 and sentences[-1].endswith("…")
+
+
+def test_a_job_never_displays_a_later_proposal_with_the_same_call_id():
+    recorder = Recorder()
+    recorder.session_started()
+    recorder.ask(0, "Run commands")
+    recorder.model(1, [("same", "background", {"command": "make watch"})])
+    recorder.started(2, "same", "background", "Run: make watch", ["execute", "background"])
+    job = {"id": "job-aaaaaaaaaaaa", "state": "running"}
+    recorder.finished(3, "same", output=json.dumps(job))
+    recorder.model(4, [("same", "shell", {"command": "make clean"})])
+    feed = feed_of(recorder.events)
+    record = {**job, "call_id": "same", "created_ms": T0 + 2000, "active": True}
+    assert feed.jobs([record], frozenset([job["id"]]))
+    rows = feed.packet(View(1), FACTS, T0, first=True)["rows"]
+    process = next(row for _, row in rows if row.get("job") == job["id"])
+    assert process["command"] == "make watch"

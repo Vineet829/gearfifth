@@ -110,7 +110,9 @@ async def test_a_failure_that_leaves_a_process_is_the_same_failure_each_time(lab
         "open('kids.txt', 'a').write(str(p.pid) + chr(10))\"; exit 3"
     )
     replies = [shell(text, f"c{n}") for n in range(5)]
-    run = agent_for(replies, User("s"), approval="remember")
+    # The interpreter is an absolute path outside the workspace. Approve
+    # each invocation so this exercises process cleanup and failure detection.
+    run = agent_for(replies, User("y", "y", "y"))
     try:
         report = await run.run()
         outputs = [kind["result"]["output"] for kind in run.kinds("tool_finished")]

@@ -15,13 +15,13 @@ from test_runtime_server import Writer
 from test_server_timelines import GatedProvider, Harness, start, write
 
 from gearfifth import server as server_module
-from gearfifth.activity import ActivityModel
+from gearfifth.activity import TOLD_MS, ActivityModel
 from gearfifth.activity_feed import PACKET_BYTES, ROWS, ActivityFeed
 from gearfifth.protocol import GearFifthError
 from gearfifth.providers import common
 from gearfifth.providers.scripted import ScriptedProvider, tool_reply
 from gearfifth.server import MAX_REQUEST, encode_packet, serve
-from gearfifth.server_activity import EVERY
+from gearfifth.server_activity import EVERY, now_ms
 
 
 @pytest.fixture
@@ -420,6 +420,9 @@ async def test_a_hold_that_waits_is_cancelled_and_a_note_reaches_the_agent(app):
     assert note == "[Note from you about 0:22, Edited a.txt +1] Keep it"
     await page.done()
     assert "You sent guidance" in page.texts()
+    index = page.state["task"]["followups"][0][0]
+    detail = await page.control("section", page="prompt", key=page.rows[index]["key"])
+    assert detail["data"]["text"] == note
 
 
 async def test_stopping_takes_the_controls_at_once(app):
@@ -440,6 +443,24 @@ async def test_stopping_takes_the_controls_at_once(app):
     assert page.state["now"]["headline"] == "Stopped by you"
     stopped = next(row for row in page.listed() if row.get("command"))
     assert stopped["mark"] == "stopped" and not stopped.get("running")
+
+
+async def test_prompt_section_only_reads_instructions_from_the_open_task(app):
+    harness, project = app
+    harness.providers.append(ScriptedProvider(["One", "Two"]))
+    await start(harness, project)
+    body = "Review " * 25 + "\nLast line of prompt"
+    await harness.server.dispatch("send", {"text": body})
+    page = await Page(harness).open()
+    key = page.listed()[0]["key"]
+    assert "Last line of prompt" not in str(page.state)
+    assert (await page.control("section", page="prompt", key=key))["data"]["text"] == body
+    assert not (await page.control("section", page="prompt", key=page.listed()[-1]["key"]))["ok"]
+    await harness.server.dispatch("send", {"text": "Next task"})
+    await page.open()
+    assert not (await page.control("section", page="prompt", key=key))["ok"]
+    await page.open(task=0)
+    assert (await page.control("section", page="prompt", key=key))["data"]["text"] == body
 
 
 async def test_an_earlier_task_stays_open_while_a_new_one_starts(app):
@@ -1027,3 +1048,148 @@ async def test_wrong_parameters_are_protocol_errors(app, method, params):
     with pytest.raises(GearFifthError) as refused:
         await harness.server.dispatch(method, params)
     assert refused.value.code == "invalid_arguments"
+
+
+async def test_activity_pages_share_the_live_tasks_chapters_history_and_rules(app):
+    harness, project = app
+    harness.providers.append(
+        ScriptedProvider([tool_reply("r", "read", {"path": "value.txt"}), "Done"])
+    )
+    await start(harness, project)
+    page = await Page(harness).open()
+    await harness.server.dispatch("send", {"text": "Read the file"})
+    await page.done()
+    key = next(row["key"] for row in page.listed() if row.get("tool") == "read")
+    chapters = (await page.control("section", page="chapters"))["data"]["chapters"]
+    assert any(step[3] == key for chapter in chapters for step in chapter["steps"])
+    assert (await page.control("section", page="history"))["data"]["scores"]
+    for removed in ("agent", "session", "track"):
+        with pytest.raises(GearFifthError, match="Unknown Activity page"):
+            await page.control("section", page=removed)
+    choices = (await page.control("section", page="rules", key=key))["data"]["options"]
+    assert "value.txt changes" in choices
+    assert (await page.control("rule_option", key=key, option=choices.index("value.txt changes")))[
+        "ok"
+    ]
+    watch = (await page.control("section", page="rules"))["data"]["rules"][0]
+    assert watch[-1] == "tell"
+    assert (await page.control("unwatch", rule=watch[0]))["ok"]
+    assert (await page.control("rule_option", option=0))["ok"]
+    await page.until(lambda p: p.state["now"]["rules"])
+    rule = (await page.control("section", page="rules"))["data"]["rules"][0]
+    assert rule[-1] == "hold" and rule[2]
+    assert (await page.control("toggle_rule", rule=rule[0]))["ok"]
+    await page.until(lambda p: not p.state["now"]["rules"][0]["on"])
+    assert not (await page.control("section", page="rules"))["data"]["rules"][0][2]
+    assert (await page.control("remove_rule", rule=rule[0]))["ok"]
+    await page.until(lambda p: not p.state["now"]["rules"])
+    assert not (await page.control("remove_rule", rule=rule[0]))["ok"]
+    empty = (await page.control("section", page="rules"))["data"]
+    assert not empty["rules"]
+    index = empty["options"].index("Network access")
+    assert empty["option_groups"][index].startswith("Fence")
+    assert (await page.control("rule_option", option=index))["ok"]
+    await page.until(lambda p: p.state["now"]["rules"])
+    updated = (await page.control("section", page="rules"))["data"]
+    assert updated["fence"] == "outside" and "network access" in updated["rules"][0][1]
+    assert updated["rule_meta"] == [{"group": "Stop points", "watch": False}]
+    assert not (await page.control("section", page="rules", session="another"))["ok"]
+
+
+async def test_custom_rules_validate_conditions_paths_and_effects_before_saving(app):
+    harness, project = app
+    await start(harness, project)
+    page = await Page(harness).open()
+    data = (await page.control("section", page="rules"))["data"]
+    assert any(item["key"] == "consecutive_fails" for item in data["builder"])
+    for bad in (
+        dict(condition="budget_context", amount="101"),
+        dict(condition="change_file", target="../other"),
+        dict(condition="command_again", effect="tell", target="pytest"),
+        dict(condition="bad", target="test"),
+    ):
+        reply = await page.control("custom_rule", **({"effect": "hold"} | bad))
+        assert not reply["ok"]
+    assert not (await page.control("section", page="rules"))["data"]["rules"]
+    assert (await page.control("custom_rule", condition="budget_time", effect="hold", amount="12"))[
+        "ok"
+    ]
+    await page.until(lambda p: p.state["now"]["rules"])
+    assert page.state["now"]["rules"][0]["value"] == 720000
+    assert (
+        await page.control(
+            "custom_rule", condition="change_file", effect="tell", target="notes.txt"
+        )
+    )["ok"]
+    assert (
+        await page.control("custom_rule", condition="budget_steps", effect="tell", amount="20")
+    )["ok"]
+    await asyncio.sleep(0)
+    rules = (await page.control("section", page="rules"))["data"]
+    assert [row[-1] for row in rules["rules"]] == ["hold", "tell", "tell"]
+    assert [meta["watch"] for meta in rules["rule_meta"]] == [False, False, True]
+    ident = rules["rules"][1][0]
+    assert (await page.control("toggle_rule", rule=ident))["ok"]
+    assert (await page.control("remove_rule", rule=ident))["ok"]
+
+
+async def test_stale_step_rules_fall_back_to_session_rules(app):
+    harness, project = app
+    await start(harness, project)
+    page = await Page(harness).open()
+    key = "task:99:call:missing"
+    generic = await page.control("section", page="rules")
+    stale = await page.control("section", page="rules", key=key)
+    assert stale == {**generic, "data": {**generic["data"], "step_missing": True}}
+    with pytest.raises(GearFifthError, match="Choose a step in the current task"):
+        await page.control("rule_option", key=key, option=0)
+
+
+async def test_a_watch_notice_expires_without_another_event(app):
+    harness, project = app
+    await start(harness, project)
+    page = await Page(harness).open()
+    feed = harness.server.activity_service.feed
+    feed.model.fires.append((now_ms() - TOLD_MS + 1200, "A watch fired"))
+    await page.open()
+    assert page.state["now"]["told"] == "A watch fired"
+    assert not feed.running
+    async with asyncio.timeout(4):
+        await page.until(lambda p: "told" not in p.state["now"])
+
+
+async def test_a_large_activity_section_is_built_off_the_event_loop(app, monkeypatch):
+    harness, project = app
+    await start(harness, project)
+    page = await Page(harness).open()
+    main = threading.get_ident()
+    threads = []
+    snapshot = ActivityModel.snapshot_for_terminal
+
+    def record(model, now):
+        threads.append(threading.get_ident())
+        return snapshot(model, now)
+
+    monkeypatch.setattr(ActivityModel, "snapshot_for_terminal", record)
+    monkeypatch.setattr(ActivityFeed, "long", property(lambda feed: True))
+    result = await page.control("section", page="chapters")
+    assert result["ok"] and threads and main not in threads
+
+
+async def test_panel_stop_is_bound_to_the_requested_task(app):
+    harness, project = app
+    waiting = gated(harness, "Done")
+    await start(harness, project)
+    running = send(harness)
+    await asyncio.wait_for(waiting.entered.wait(), 5)
+    page = await Page(harness).open()
+    seq = page.state["task"]["seq"]
+    try:
+        assert not (await page.control("stop_task", confirmed=True, task_seq=seq + 1))["ok"]
+        assert not (await page.control("stop_task", confirmed=True, task_seq=seq, session="past"))[
+            "ok"
+        ]
+        assert (await page.control("stop_task", confirmed=True, task_seq=seq))["ok"]
+    finally:
+        waiting.release.set()
+    assert (await asyncio.wait_for(running, 10))["stop"] == "cancelled"

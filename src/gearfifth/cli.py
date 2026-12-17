@@ -195,8 +195,8 @@ async def start_folder(args, workspace: Path, home: Path, task, config) -> Path 
             mode = "auto" if args.auto or config.get("approval") == "auto" else "ask"
         say_line(
             {
-                "auto": "On Auto, changes and commands run without asking, except destructive "
-                "ones; a program the rules do not know can reach any file you can.",
+                "auto": "Auto asks about destructive or unknown actions. Builds and tests "
+                "can reach any file you can.",
                 "sandbox": "On Sandbox, commands run without asking inside the sandbox; "
                 "keys and credentials stay closed.",
                 "ask": "Changes and commands still ask first; keys and credentials stay closed.",
@@ -558,6 +558,8 @@ def sandbox_switch(args) -> bool:
 async def finish_config(args, config: dict, home: Path, workspace: Path) -> None:
     """What every session of this run takes from the command line."""
     subagents = args.subagents or args.helpers
+    if getattr(args, "deny_unapproved", False):
+        config["deny_unapproved"] = True
     config.update(
         home=str(home),
         workspace=str(workspace),
@@ -997,15 +999,25 @@ async def run(args) -> int:
                 if output.closed or answer is not None and answer.closed:
                     cancel.set()
                 output.details.clear()
+                recorder = getattr(agent, "timelines", None)
+                preparing = bool(
+                    recorder
+                    and recorder.requested
+                    and recorder.refresh_on_open
+                    and not recorder.error
+                )
                 try:
                     async with (
                         # Docs mode's background embedding waits while the question is answered.
                         commands.docs.paused() if agent.mode == "docs" else nullcontext(),
-                        output.working(terminal.mode),
+                        output.working(terminal.mode, preparing=preparing),
                         terminal.running(cancel, steer=steer),
                     ):
                         report = await runtime.send(prompt, cancel=cancel)
                     terminal.context_report = report
+                    commands.session_usage.record(report)
+                    if panel is not None and panel.view.work:
+                        panel.view.work.task_finished()
                     if answer is not None:
                         answer.flush_stream()
                     if agent.mode == "docs":

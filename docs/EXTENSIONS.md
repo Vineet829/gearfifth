@@ -139,18 +139,13 @@ can search names, descriptions and parameter names, or browse with an empty
 query. Returned names have their complete schemas available on the next request;
 the model then calls them through the ordinary execution and approval path.
 
-Search uses local lexical ranking, with exact names taking precedence. It does
-not import code, run callbacks, query embeddings or call another model. A page
-loads up to five matches and includes `next_cursor` when more remain. Responses
-fit the configured tool-output byte limit without splitting JSON or schemas.
-At most eight discovered schemas and 32 KiB remain active; older discoveries
-are evicted first. New tasks and resumed runtimes start with an empty discovery
-cache. Saved tool results and session history are unchanged.
+A search page includes up to five matches and a `next_cursor` when more
+remain. Results respect the configured output limit. A tool may need to be
+found again in a new or resumed task.
 
-Discovery is not an authorization mechanism. A known tool can still be requested
-after eviction or resume; ordinary mode, policy, version binding and exact
-approval checks apply. Denied tools are excluded from search results, and subagents,
-Plan, TDD and review cannot use discovery to access extension callbacks.
+Discovery cannot grant permissions. Denied tools are excluded. Normal policy
+and approvals still apply. Subagents, Plan, TDD and review cannot use
+discovery to access extension callbacks.
 
 An additional search turn can cost more than keeping a small library loaded.
 Prefer
@@ -188,21 +183,3 @@ authority. Capability declarations enforce API compatibility and routing, not
 Python isolation. Synchronous blocking code or a callback that suppresses
 cancellation cannot be made safe by an async deadline. The embedding application
 chooses and reviews its code; no project or model can enable it through this API.
-
-## Verification and design sources
-
-```sh
-.venv/bin/python -m pytest tests/python/test_sdk.py -q
-```
-
-Tests use the actual runtime/server and scripted providers: version rejection
-before session effects, policy and exact approvals, stale actions, finite numeric
-arguments, bounded output, observer copies, provider ownership, startup failure,
-command deadlines, cancellation and next-task recovery. A passive observer sends
-identical model requests to the default runtime on the paired fixture. Custom
-tools deliberately add their declared schemas when enabled; no universal token
-or quality improvement is claimed.
-
-The API is a small, explicit extension surface that keeps Gear Fifth's shared
-runtime as the only built-in execution path. Package installation, marketplace
-discovery and automatic project plugin loading are outside this SDK.

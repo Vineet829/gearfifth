@@ -16,15 +16,15 @@ Versions released from this repository have a Git tag of the form `vX.Y.Z`.
   exact checkpoint number. Terminal Timelines expands on wide screens and
   lets you follow a parent, read a branch's full result summary and copy a text patch.
 - **Jump to the work that needs attention.** Terminal Activity opens the most
-  recent failure in the current view. The desktop Plan panel shows the current
+  recent failure in the current view. The desktop checklist under Activity shows the current
   task and operation and links directly to a running step or pending approval.
-- **Activity in the desktop app.** The work panel's first tab lists every step of
-  the agent with its time and outcome, live and in reopened sessions. Pause the
+- **Activity in the desktop app.** The Steps view lists actions with their times
+  and outcomes, live and in reopened sessions. Everything shows the full record. Pause the
   task after the running step, run one step, resume it, or send a note about a
   step; find steps, open the last failure, and go from a step to its place in the
   conversation.
-- **Jobs stay current while the agent works.** The desktop app lists background
-  commands, their times and their output during a task, and can stop one.
+- **Background commands stay current while the agent works.** Open Background
+  commands from the Steps menu to see their times and output or stop a command.
 - **Work panel: find, cite, resize.** In the desktop app, `/` finds a changed
   file by its path, **Add this line to draft** puts a changed line with its file
   and number into your message, a long plan has a shortcut to the step in
@@ -34,18 +34,16 @@ Versions released from this repository have a Git tag of the form `vX.Y.Z`.
   steps while the agent works. Click a step or press Enter for details. Ctrl-G
   or F3 focuses the timeline, Home selects the first step, and End resumes
   following the latest. The panel shows approval wait times, plan completion
-  and recorded outcomes. Session keeps separate entries for attempts with
-  the same title. F2 toggles the panel, including on narrow terminals.
+  and recorded outcomes. Steps keeps separate entries for attempts
+  with the same title. F2 toggles the panel, including on narrow terminals.
 - **Main chat loading indicator.** Three dots pulse beside the current action.
   The label stays in place as they move. The pulse also works in monochrome
   and on ASCII terminals, and pauses when a question needs your attention.
 - **Expandable edit previews.** Click the line count under a diff to see all
   its recorded changes. Ctrl + letter O expands or folds step output from
   either pane.
-- **It looks ahead.** From this folder's last 200 tasks the panel learns how
-  long each command usually takes and what usually comes next, says when you
-  will be needed as a range, and keeps score of how often that was right; with
-  too little history it says so instead of guessing.
+- **Activity estimates.** Where there is enough local session history,
+  the panel can show typical step durations.
 - **Hold, step and stop points.** From the panel you can hold the task after
   the running step and let it go on, let it take one step at a time, and set
   rules that hold it: before the next command, before a change to a file or a
@@ -76,15 +74,9 @@ Versions released from this repository have a Git tag of the form `vX.Y.Z`.
 
 ### Changed
 
-- **Long sessions keep more of your latest corrections.** When shortening a
-  long request, Gear Fifth keeps the opening and the latest text, giving
-  corrections priority. If a summary request is too large, it can retry once
-  with shorter tool excerpts. An automatic summary replaces history only when
-  the rebuilt conversation is smaller in bytes. [Context and compaction](docs/USAGE_ACCOUNTING.md#context-and-compaction)
-- **Context sizing includes new tool definitions and reply space.** The next
-  request's estimate accounts for a growing system prompt or tool list after
-  a metered reply, including after resume. It also reserves the output limit
-  the selected provider actually sends.
+- **Long sessions.** Conversation summaries better preserve recent corrections.
+  [Context estimates](docs/USAGE_ACCOUNTING.md#context-and-compaction) account
+  for changes to available tools and the space needed for replies.
 - **The terminal draws a change as the app does:** "Edited path +N −M", old and
   new line numbers, red and green bands with the changed words marked, syntax
   colours, wrapped lines and "⋯ N unchanged lines", in steps, the approval
@@ -154,12 +146,9 @@ Versions released from this repository have a Git tag of the form `vX.Y.Z`.
   blue on a dark rounded tile, drawn for each size, in the Dock, the app
   switcher, its windows and its notifications. On macOS the app names itself
   "Gear Fifth" rather than Python.
-- **Auto runs commands on this computer** and asks only before destructive
-  actions: what cannot be undone, changes outside the project folder, protected
-  files, and effects outside this computer (pushing, publishing, deploying,
-  sending data, raw connections, mail and sign-ins). A program the rules do not
-  know, such as a build script, runs without a question. Shift-Tab switches
-  between Ask and Auto; Sandbox is turned on only by name.
+- **Auto** runs commands on the host and prompts for unrecognized programs
+  and other flagged actions. Shift-Tab switches between Ask and Auto. Enable
+  Sandbox separately. See [permissions](docs/ISOLATION.md#ask-auto-and-sandbox).
 - `--approval`, `--sandbox VALUE` and `--sandbox-network` are replaced by
   `--auto` and `--sandbox`. Old forms keep their meaning and say once what to
   use; `--sandbox read-only` stops with a line that points to `--mode plan`.
@@ -183,7 +172,7 @@ Versions released from this repository have a Git tag of the form `vX.Y.Z`.
   and `steer.subagent` (was `worker`). Old names are still read, and the session
   says once, for example "--helpers is now --subagents."
 - **Fewer commands.** `/plan` switches to Plan mode, as `/mode plan` does; the
-  task plan stays drawn in the conversation and in the app's Plan tab. `/strict`
+  task plan stays visible in the conversation and in Activity's checklist. `/strict`
   turns strict checks on or off. `/status` also lists language servers, hooks,
   the browser, skills and the context estimate. `/details logs` and
   `/details context` show saved command output and what fills the context,
@@ -256,6 +245,16 @@ Versions released from this repository have a Git tag of the form `vX.Y.Z`.
 
 ### Fixed
 
+- **The desktop prompt reader keeps your place.** Returning from Changes
+  reopens the same prompt, even if a follow-up arrived or the task finished.
+- **The terminal ignores delayed clicks on old rows.** Switching tabs, commands
+  or output streams keeps the current selection when an earlier click arrives.
+- **Background commands keep their own details.** If a provider reuses a call
+  ID, Steps keeps the original command and directory with its job and shows
+  any later failed launch separately.
+- **Changes opens the selected file.** Both interfaces distinguish filenames
+  containing tabs or line breaks from names containing literal backslashes.
+  Opening or refreshing a diff uses the original filename.
 - **Test runs are recognised however they are written.** `cd web && npm test`,
   `PYTHONPATH=src pytest`, `.venv/bin/python -m pytest`, `uv run pytest` and
   `python3 -m unittest` count as test runs in the Activity panel and for the stop
@@ -484,8 +483,8 @@ the first entries under "Changed" and the list under "Removed".
   only from the documents in a folder and lists the passages it used under the
   answer; it cannot change files, run commands or use the network. The first
   time, it shows what it found and what it leaves out, and asks once before it
-  makes the folder's private index in `~/.gearfifth/docs`. Keyword search uses
-  SQLite's full-text search; search by meaning uses an embedding model on your
+  makes the folder's private index in `~/.gearfifth/docs`. Keyword search works
+  locally. Search by meaning uses an embedding model on your
   own model server on this computer, never a hosted one. `/docs` and its
   `sources`, `refresh`, `meaning` and `forget` exist only in this mode and only
   in the terminal for now; the desktop app also offers the mode. See

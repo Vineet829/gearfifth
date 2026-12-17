@@ -62,7 +62,8 @@ it, Gear Fifth ignores the file and shows a warning. With it, the file can only:
 - lower numeric `[limits]`, except `instructions_max_bytes`, whose budget also
   holds your own `~/.gearfifth/AGENTS.md`, and set `compact_for` and
   `[limits.prices]`;
-- add `denied_tools`.
+- add `denied_tools` or [command restrictions](CLASSIFIER.md#command-rules)
+  through `command_rules.ask` and `command_rules.deny`.
 
 A project file that sets the model, the provider, endpoint, `api_key_env`,
 isolation, `[shell]`, `[sandbox]`, language servers, hooks, the browser, model roles, teams,
@@ -100,26 +101,17 @@ session last showed it, or when another session changed it while this one was op
 and it was not shown since; show it again, then repeat the change. The same holds
 for a custom subagent's notes with `/agents memory NAME set` and `forget`.
 
-Mutations wait up to 500 ms for a busy cross-process lock, then report a conflict
-without changing notes. Async frontend paths keep this bounded transaction off
-the event loop; a transaction already writing finishes atomically.
+If another session is updating the same notes, wait for it to finish,
+review the latest version and retry.
 
-The model can search a small catalogue and then fetch exact notes by ID. Recall
-responses are capped at **4096 UTF-8 bytes**, or the smaller configured output
-limit, including JSON/provenance. This is a byte bound, not a tokenizer-independent
-token count. Long notes have an explicit `next_offset`; Unicode and escaped text
-reconstruct exactly across pages. Search is lexical; the model can browse the
-catalogue when a paraphrase misses. No claim of semantic completeness is made.
-Before the first note is saved, the memory tool adds no schema to the prompt.
-
-When you correct or forget a note, a small durable notice tells the model that
-previous recalls and summaries may be stale. Repeated edits before a task share
-one notice. Resuming preserves this notice without creating fake user tasks.
-Recalls reload the current store, including edits made in another process.
+The model can search or browse saved notes and request additional pages.
+A search can miss paraphrases. Recall results are limited to 4,096 bytes or
+the configured output limit, whichever is smaller. Corrected or deleted
+notes can make earlier answers stale.
 
 Memory is scoped to the canonical workspace directory and stored privately in
 `~/.gearfifth/memory/<workspace-hash>/memory.json`. Different folders have separate
-stores. Writes are locked and atomic. Invalid scope, hash damage, oversized
+stores. Invalid scope, damaged data, oversized
 stores, symlinks and special files fail visibly: the message names the store's
 `memory.json` and says to move it aside to start with no notes, or to restore it.
 Gear Fifth does not change the file, and tasks still run. Limits: 2000 entries, 8192 bytes
@@ -150,57 +142,18 @@ max_bytes = 4096
 max_sources = 8
 ```
 
-The archive is derived from this session's saved user requests and successful
-bounded file reads. It does not archive assistant reasoning or shell logs. It
-keeps exact source sequence IDs, content hashes and byte spans. Lexical matching
-ranks chunks, paths and headings, discounts terms repeated throughout a source,
-and includes neighboring whole lines when they fit. Source IDs allow exact UTF-8
-paging. Identical observations of the same file revision are deduplicated during
-query selection; explicit source IDs preserve access to each retained observation.
-Arbitrary paraphrases can still miss a lexical match. The bounded source/section
-catalogue gives the model another way to discover evidence without an embedding
-service or a separate selector model.
+Automatic recall can bring earlier requests and file excerpts from this
+session into future model requests. It excludes assistant reasoning and
+shell logs. Use `/memory status` to check for omitted sources. A search
+can miss relevant text, particularly if you use different wording.
 
-Before each model request, eligible older reads of at least 2 KiB are replaced
-with small recall pointers. The original conversation and durable log stay intact.
-The current task, newest two tool-result rounds, errors, instruction carriers,
-visible delta bases and modified/shortened outputs remain in the request. A read
-is offloaded only while its exact source remains retained, current and permitted
-by policy. Disabling or clearing memory therefore leaves no dangling pointers in
-saved history. Subagents and explicit compaction requests keep their own context.
-
-Automatic retrieval runs against the projected request, so an offloaded document
-can contribute relevant passages immediately. Whole sources already visible are
-excluded. After compaction, the archive can also supply evidence from earlier
-reads. Model-directed browsing uses ordinary tool turns and is included in the
-same request limits, cancellation and usage accounting; it has no hidden model
-calls. No background extraction or consolidation model is enabled.
-
-The in-memory archive is capped at 8,192 sources and 16 MiB, with at most 256 KiB
-per source. `/memory status` exposes omitted-source counts. The durable session
-log remains the source of truth; these bounds are not a claim of unlimited recall.
-
-File evidence is rechecked against the current workspace and read policy.
-Deleted, changed, protected or inaccessible sources are identified as stale and
-excluded. Recall never grants read-before-edit authority. Model requests receive
-an automatic packet of at most the configured UTF-8 JSON byte budget, including
-provenance; this is not
-a fixed token count. At the default setting a repeated 1,000-line document recall
-can provide up to a 4 KiB evidence packet, rather than recopying the document.
-The model can request further exact pages when needed.
+The archive has limits of 8,192 sources, 16 MiB total and 256 KiB per
+source. The configured request budget is in bytes. Recall does not make
+a file eligible for editing. Files that have changed or become unavailable
+or restricted can no longer supply current evidence.
 
 `/memory clear` excludes earlier events from future automatic retrieval; it does
 not erase saved session logs or user-owned project notes. Rewinds remove sources
 from the rewound tasks. Resumes reconstruct eligibility; conversation forks remain
 scoped to their copied history. Session text can contain user or file secrets, so
 automatic memory is opt-in and never crosses workspace/session boundaries.
-
-This combines small working context, durable source records, bounded catalogues
-and on-demand retrieval. It does not claim the best market-wide result.
-Retrieval quality and complete model usage must be measured together.
-Background observation, consolidation and semantic routing are not part of the
-app.
-
-Python verification includes `tests/python/test_session_memory.py`, project-memory
-tests and `scripts/memory_cli.py`; the archive tests include a 2,200-record history,
-long-document paging, stale files, policy changes, cancellation and recovery.

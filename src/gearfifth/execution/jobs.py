@@ -18,6 +18,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+from ..command_lines import report_runner
 from ..protocol import GearFifthError
 from . import leftovers
 from .logs import LogStore
@@ -564,6 +565,9 @@ class JobStore:
                         "command": command,
                         "limits": action["exec"]["limits"],
                     }
+                    runner = report_runner(action["call"]["arguments"]["command"])
+                    if runner:
+                        request["test_runner"] = runner
                     inherited = [lease_fd, *command.get("_pass_fds", ())]
                     if executor.sandbox:
                         request["scratch"] = str(executor.sandbox.scratch_root)

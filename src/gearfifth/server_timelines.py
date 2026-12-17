@@ -26,7 +26,7 @@ _FIELDS = {
     "start": (("checkpoint", "task"), ()),
     "run": (("branch", "task"), ()),
     "open": (("branch",), ("activate",)),
-    "steps": (("checkpoint",), ()),
+    "steps": (("checkpoint",), ("grouped",)),
     "compare": (("before", "after"), ("path",)),
     "control": (("branch", "command", "task_seq", "instance"), ()),
     "step_checkpoint": (("result_seq",), ("task_seq",)),
@@ -64,6 +64,8 @@ def _parameters(params, source):
         string(params, "task")
     if "label" in params:
         string(params, "label", maximum=360, nonempty=False)
+    if "grouped" in params and type(params["grouped"]) is not bool:
+        raise invalid("grouped must be a boolean")
     if "activate" in params and type(params["activate"]) is not bool:
         raise invalid("activate must be a boolean")
     if "command" in params and params["command"] not in ("hold", "resume", "step", "stop"):
@@ -86,8 +88,8 @@ def _parameters(params, source):
     return action
 
 
-def _steps(index, source, checkpoint):
-    group = index.checkpoint_steps(source, checkpoint)
+def _steps(index, source, checkpoint, grouped=False):
+    group = index.checkpoint_steps(source, checkpoint, grouped=grouped)
     return {
         "node": group["node"],
         "steps": [
@@ -236,7 +238,9 @@ class ServerTimelines:
         if action == "graph":
             return await self.graph(runtime, recorder)
         if action == "steps":
-            return await asyncio.to_thread(_steps, index, source, point)
+            return await asyncio.to_thread(
+                _steps, index, source, point, params.get("grouped", False)
+            )
         if action == "step_checkpoint":
             return await asyncio.to_thread(
                 _step_points, index, runtime.session, params["result_seq"], params.get("task_seq")

@@ -180,6 +180,7 @@ class TaskRow:
     cells: tuple[str, ...] = ()  # its tape, in kinds, for a small strip
     tokens: int = 0
     timeline: tuple[TimelineStep, ...] = field(default=(), compare=False, repr=False)
+    followups: tuple[tuple[int, str], ...] = field(default=(), repr=False)
 
 
 # ------------------------------------------------------------------ SPEC-2 (phase 0)
@@ -273,6 +274,32 @@ class Chapter:
     open: bool = False
     lines: tuple[StepLine, ...] = ()
     step_ids: tuple[str, ...] = ()
+    source_seqs: tuple[int, ...] = ()
+
+    def expanded_steps(self, timeline: tuple[TimelineStep, ...]) -> tuple[StepLine, ...]:
+        """Resolve the chapter's events only when inspected. A tool's start and
+        result can share a timeline row, even when a later call reused its ID."""
+        sources = set(self.source_seqs)
+        if not sources:
+            return self.lines
+        return (
+            tuple(
+                StepLine(
+                    event.at_ms,
+                    event.kind,
+                    event.text,
+                    event.right,
+                    event.mark,
+                    False,
+                    event.step_ids,
+                    event.running,
+                    timeline_key=event.key,
+                )
+                for event in timeline
+                if event.seq in sources or any(phase.seq in sources for phase in event.phases)
+            )
+            or self.lines
+        )
 
 
 @dataclass(frozen=True)
@@ -296,6 +323,41 @@ class Rule:
     words: str = ""
     on: bool = True
     fired_ms: int | None = None
+
+    @property
+    def display(self) -> str:
+        """Distinguish same-named files in different workspace folders."""
+        if "/" in self.subject and not self.subject.startswith("/"):
+            if self.kind == "change_file":
+                return "before any change to " + self.subject
+            if self.kind == "watch" and self.words.startswith(
+                "when " + name_of(self.subject) + " "
+            ):
+                return self.words.replace(
+                    "when " + name_of(self.subject), "when " + self.subject, 1
+                )
+        return self.words
+
+    def usage(self, budgets) -> str:
+        if not self.on or not self.kind.startswith("budget_"):
+            return ""
+        kind = self.kind.removeprefix("budget_")
+        for budget in budgets:
+            if (budget.kind, budget.limit, budget.action) != (kind, self.value, self.action):
+                continue
+            if kind == "time":
+                return f"{clock(budget.used)} of {clock(budget.limit)}"
+            suffix = "%" if kind == "context" else ""
+            return f"{budget.used}{suffix} of {budget.limit}{suffix}"
+        return ""
+
+    @property
+    def group(self) -> str:
+        if self.action == "tell":
+            return "Watches"
+        if self.action == "note":
+            return "Notes"
+        return "Limits" if self.kind.startswith("budget_") else "Stop points"
 
 
 @dataclass(frozen=True)
@@ -367,6 +429,7 @@ class Activity:
     told: str = ""  # a watch that fired in the last 10 s, in words ("pytest -q passed")
     step_count: int = 0  # distinct observed tool calls, including subagent tools
     timeline: tuple[TimelineStep, ...] = ()  # the task's individual actions, oldest first
+    followups: tuple[tuple[int, str], ...] = field(default=(), repr=False)
 
 
 # ------------------------------------------------------------------ the model
@@ -672,6 +735,7 @@ class _Task:
         self.held_since: int | None = None
         self.held_ms = 0
         self.calls_run = 0  # tool calls that ran, as the hold gate counts its steps
+        self.notified_limits: set[str] = set()
         self.promise: tuple[int, int] | None = None  # (low, high) absolute
         self.expected: Forecast | None = None  # the step the line expects next
         # For signs.StepFact: model turns [start, end, flags, seq], plan updates
@@ -722,6 +786,7 @@ class ActivityModel:
         self.model_name = ""
         self.history_rows: tuple = ()
         self.watches: dict[str, _Watch] = {}  # by id, in the order they were set
+        self._next_watch = 1
         self.fires: deque = deque(maxlen=200)  # (when, words) of each watch that fired
         from .activity_ahead import Score, Tables
         from .activity_history import RowMaker
@@ -746,6 +811,8 @@ class ActivityModel:
         self._timelines: dict[int, TaskTimeline] = {}
         self._earlier_index: dict[int, int] = {}
         self._job_timelines: dict[str, TaskTimeline] = {}
+        # Remember launches while watched, including jobs that finish before the first poll.
+        self._watched_jobs: dict[str, tuple[str, tuple[str, ...]]] = {}
 
     # -------------------------------------------------------------- input
 
@@ -765,6 +832,7 @@ class ActivityModel:
         """Refresh the job store and report changes to its rows or an owning task's timeline."""
         shown = []
         timeline_changed = False
+        running = {(job.command, job.since_ms) for job in self.job_rows if job.state == "running"}
         for row in rows if isinstance(rows, (list, tuple)) else []:
             if not isinstance(row, dict):
                 continue
@@ -789,16 +857,34 @@ class ActivityModel:
             else:
                 word = "failed"
             created = row.get("created_ms") if type(row.get("created_ms")) is int else None
-            shown.append(JobRow(row["command"].strip().split("\n", 1)[0], word, created, code))
+            command = row["command"].strip().split("\n", 1)[0]
+            shown.append(JobRow(command, word, created, code))
+            if word in {"running", "unknown"}:
+                continue
+            job_id = row.get("id") if isinstance(row.get("id"), str) else ""
+            pending = self._watched_jobs.get(job_id)
+            if pending and row.get("call_id") and row["call_id"] != pending[0]:
+                continue
+            if not pending and (command, created) not in running:
+                continue
+            self._watched_jobs.pop(job_id, None)
+            key = ("job", job_id, command, created)
+            ts = row.get("ended_ms") if type(row.get("ended_ms")) is int else self.now
+            outcome = {"done": "passes", "failed": "fails"}.get(word)
+            for watch in self._watching({"ends", outcome} if outcome else {"ends"}):
+                watching_launch = pending and watch.id in pending[1]
+                if not watching_launch and (
+                    (command, created) not in running
+                    or " ".join(watch.subject.split()) != " ".join(command.split())
+                ):
+                    continue
+                if ts < watch.since:
+                    continue
+                verb = {"ends": "ended", "passes": "passed", "fails": "failed"}[watch.value]
+                self._fire(watch, key, ts, f"{command} {verb}", once=watch.value == "ends")
         previous = self.job_rows
         self.job_rows = tuple(shown)
-        if self.job_rows == previous:
-            return timeline_changed
-        running = {(job.command, job.since_ms) for job in previous if job.state == "running"}
-        for job in shown:
-            if job.state != "running" and (job.command, job.since_ms) in running:
-                self._ended(("job", job.command, job.since_ms), job.command, self.now)
-        return True
+        return timeline_changed or self.job_rows != previous
 
     def feed(self, envelope: dict) -> None:
         """One runtime event; anything it cannot read is passed over."""
@@ -869,13 +955,38 @@ class ActivityModel:
                 )
             if job:
                 self._job_timelines[job] = tracked.timeline
+                call_id = kind.get("result", {}).get("call_id")
+                launch = tracked.steps.get(call_id)
+                if launch and launch.command:
+                    ids = tuple(
+                        w.id
+                        for w in self._watching({"ends", "passes", "fails"})
+                        if _same_command(w.subject, launch)
+                    )
+                    if ids:
+                        self._watched_jobs[job] = (launch.id, ids)
         if name in {"tool_finished", "helper_finished", "turn_ended"}:
             self._judge(ts)
+        if self.rules and name in {
+            "tool_finished",
+            "assistant_message",
+            "hold_rules_changed",
+            "user_message",
+        }:
+            self._judge_limits(ts)
+
+    def prompt_text(self, key: str) -> str | None:
+        """Read a prompt on demand without putting message bodies into snapshots."""
+        match = re.fullmatch(r"task:([0-9]{1,16}):event:[0-9]{1,16}", key)
+        timeline = self._timelines.get(int(match[1])) if match else None
+        return timeline.prompt_text(key) if timeline else None
 
     def _refresh_earlier(self, timeline: TaskTimeline) -> None:
         index = self._earlier_index.get(timeline.task_seq)
         if index is not None:
-            self.earlier[index] = replace(self.earlier[index], timeline=timeline.snapshot())
+            self.earlier[index] = replace(
+                self.earlier[index], timeline=timeline.snapshot(), followups=timeline.followups()
+            )
 
     def _on_session_started(self, kind, ts, seq):
         self.configure(kind)
@@ -1117,8 +1228,7 @@ class ActivityModel:
             call.get("arguments"),
         )
         step.ended, step.refused = ts, True
-        if validation:
-            step.seq = seq
+        step.seq = seq
         task.add_step(step, order_entry=receipt)
         task.idle_since = ts
 
@@ -1501,6 +1611,7 @@ class ActivityModel:
                     StepFact(
                         f"turn:{index}",
                         "think",
+                        source_seq=seq,
                         start_ms=begun - start,
                         end_ms=ended - start,
                         flags=flags,
@@ -1516,6 +1627,7 @@ class ActivityModel:
                     StepFact(
                         question.id,
                         "you",
+                        source_seq=question.seq,
                         key=" ".join(step.key),
                         # StepFact's contract: no tool for a question (else the rules
                         # would read it as a command that ran).
@@ -1539,6 +1651,7 @@ class ActivityModel:
                     StepFact(
                         f"plan:{index}",
                         "other",
+                        source_seq=seq,
                         tool="update_plan",
                         start_ms=when - start,
                         end_ms=when - start,
@@ -1590,6 +1703,7 @@ class ActivityModel:
             can_undo = saved
         return StepFact(
             id=step.id,
+            source_seq=step.seq,
             kind=step.kind if step.kind in {"read", "edit", "run"} else "other",
             key=" ".join(step.key),
             tool=step.tool,
@@ -1647,6 +1761,7 @@ class ActivityModel:
             outcome,
             len(task.steps),
             timeline=task.timeline.snapshot(),
+            followups=task.timeline.followups(),
         )
 
     def _running(self) -> _Task | None:
@@ -1689,10 +1804,19 @@ class ActivityModel:
             return ""
         ident = rule.get("id")
         if ident is None:
-            number = len(self.watches) + 1
-            while f"w{number}" in self.watches:
-                number += 1
-            ident = f"w{number}"
+            if any(
+                w.on and not w.spent and (w.subject, w.value) == (subject, value)
+                for w in self.watches.values()
+            ):
+                return ""
+            # Never recycle an ID that a pending removal may still reference.
+            taken = set(self.watches) | {
+                rule.get("id") for rule in self.rules if isinstance(rule.get("id"), str)
+            }
+            while f"w{self._next_watch}" in taken:
+                self._next_watch += 1
+            ident = f"w{self._next_watch}"
+            self._next_watch += 1
         if not isinstance(ident, str) or not ident.strip() or len(ident) > 64:
             return ""
         if ident in self.watches:
@@ -1723,7 +1847,8 @@ class ActivityModel:
                 for watch in self._watching({None, value}):
                     if watch.subject in {step.path, step.absolute}:
                         self._fire(watch, step.id, ts, words)
-            if step.command:
+            # The background tool receipt only says that the job was launched.
+            if step.command and step.tool != "background":
                 outcome = "ends" if step.stopped else "fails" if step.failed else "passes"
                 said = {"ends": "ended", "fails": "failed", "passes": "passed"}
                 for watch in self._watching({"ends", outcome}):
@@ -1774,7 +1899,31 @@ class ActivityModel:
         watch.fired_ms, watch.spent = ts, once
         self.fires.append((ts, words))
 
+    def _judge_limits(self, now_ms: int) -> None:
+        """A saved notification is evaluated once per task, without holding the gate."""
+        task = self._running()
+        if task is None:
+            return
+        for rule in self.rules:
+            if rule.get("action") != "tell" or rule.get("on") is False:
+                continue
+            ident, value = rule.get("id"), rule.get("value")
+            kind = BUDGET_KINDS.get(rule.get("kind"))
+            if (
+                not isinstance(ident, str)
+                or ident in task.notified_limits
+                or kind not in ("steps", "time", "calls", "context")
+                or type(value) is not int
+            ):
+                continue
+            if self._used(task, kind, now_ms) >= value:
+                task.notified_limits.add(ident)
+                self.rule_fired[ident] = now_ms
+                self.fires.append((now_ms, "Reached " + rule_words(rule)))
+
     def _told(self, now_ms: int) -> str:
+        if self.rules:
+            self._judge_limits(now_ms)
         return next(
             (words for ts, words in reversed(self.fires) if ts <= now_ms < ts + TOLD_MS), ""
         )
@@ -1788,7 +1937,7 @@ class ActivityModel:
                 "tell",
                 None,
                 rule_words({"kind": "watch", "subject": watch.subject, "value": watch.value}),
-                watch.on,
+                watch.on and not watch.spent,
                 watch.fired_ms,
             )
             for watch in self.watches.values()
@@ -1841,6 +1990,7 @@ class ActivityModel:
                 earlier=tuple(self.earlier),
                 scores=self._scores(),
                 rules=self._rules(),
+                reach=Reach(fence=self._fence()),
                 told=self._told(now_ms),
             )
         end = task.ended if task.ended is not None else max(now_ms, task.started)
@@ -1869,6 +2019,26 @@ class ActivityModel:
             for (line, _last), new in zip(rows, fresh, strict=True)
         )
         facts = self.step_facts(task, end)
+        chapter_facts = facts
+        if task.timeline.failed_rejections:
+            # A later attempt with the same call ID replaces the step in task.steps.
+            # Keep its earlier validation receipts available in their own chapter.
+            recorded = {fact.source_seq for fact in facts}
+            missing = [
+                StepFact(
+                    f"validation:{seq}",
+                    "other",
+                    start_ms=row.at_ms,
+                    end_ms=row.at_ms,
+                    source_seq=seq,
+                )
+                for seq, row in task.timeline.failed_rejections.items()
+                if seq not in recorded
+            ]
+            if missing:
+                chapter_facts = tuple(
+                    sorted((*facts, *missing), key=lambda f: (f.start_ms, f.source_seq or 0))
+                )
         sign = signs.sign_of(facts)
         now = self._now(task, end, sign, step_line)
         tape, cell, head = self._tape(task, end, elapsed, step_line)
@@ -1904,11 +2074,12 @@ class ActivityModel:
             sign=sign,
             reach=signs.reach_summary(
                 facts,
+                fence=self._fence(),
                 permission=self.permission,
                 workspace=self.workspace,
                 session_yes=task.session_yes_before,
             ),
-            chapters=activity_chapters.chapters(facts, now_ms=elapsed),
+            chapters=activity_chapters.chapters(chapter_facts, now_ms=elapsed),
             board=activity_chapters.board(facts, done=task.ended is not None),
             still_open=activity_chapters.still_open(facts, jobs=jobs),
             rules=self._rules(),
@@ -1918,6 +2089,7 @@ class ActivityModel:
             scores=self._scores(),
             step_count=task.timeline.tool_calls,
             timeline=task.timeline.snapshot(),
+            followups=task.timeline.followups(),
         )
 
     def _percent(self) -> int | None:
@@ -2215,6 +2387,17 @@ class ActivityModel:
         words = HELD_WORDS.get(hold.by, HELD_WORDS["rule"])
         return Now("held", words, tuple(lines), hold.since_ms)
 
+    def _fence(self) -> str:
+        """The narrowest enabled action boundary, excluding folder fences."""
+        enabled = {
+            str(rule.get("subject") or "").strip()
+            for rule in self.rules
+            if rule.get("kind") == "fence"
+            and rule.get("on") is not False
+            and rule.get("action", "hold") == "hold"
+        }
+        return next((name for name in signs.REACH_CLASSES if name in enabled), "")
+
     def _rules(self) -> tuple[Rule, ...]:
         """The runtime's rules (hold_rules_changed), then the model's own watches."""
         return self._gate_rules() + self._watch_rules()
@@ -2252,7 +2435,10 @@ class ActivityModel:
         if kind == "calls":
             return task.model_calls
         if kind == "context":
-            return self._percent() or 0
+            # Match Agent._gate: rounding can fire a notification a half percent early.
+            if self.context_tokens is None or not self.context_window:
+                return 0
+            return 100 * self.context_tokens // self.context_window
         if kind == "untested":
             from .activity_chapters import DOC_SUFFIXES
 
@@ -2675,8 +2861,12 @@ def rule_words(rule: dict) -> str:
         return f"before any change to {name_of(subject)}"
     if kind == "change_folder":
         return f"before any change in {subject.rstrip('/')}/"
+    if kind == "consecutive_fails":
+        return f"when {subject} fails " + ("once" if count == 1 else f"{count} times in a row")
     if kind == "fails":
-        return f"when {subject or 'a test run'} fails {count or 2} times"
+        return f"when {subject or 'a test run'} fails " + (
+            "once" if count == 1 else f"{count or 2} times"
+        )
     if kind == "sign":
         return {"slipping": "when it is slipping", "circles": "when it is going in circles"}.get(
             subject, "when it is slipping or going in circles"
@@ -2691,7 +2881,7 @@ def rule_words(rule: dict) -> str:
         "helper_back": "when a helper comes back",
         "forecast_step": f"before this step: {subject}",
         "before_end": "before it finishes",
-        "fence": f"your fence: {subject}",
+        "fence": f"Fence · {signs.fence_words(subject)}",
         "budget_steps": f"{count} steps",
         "budget_calls": f"{count} model calls",
         "budget_context": f"context {count} %",

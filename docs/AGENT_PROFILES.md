@@ -75,16 +75,9 @@ choose file scope, enable teams, change modes or grant permissions. It can only
 narrow the file tools and request allowance of an ordinary team subagent. Teams do not
 run in Plan or TDD; TDD edits continue through the ordinary test cycle.
 
-Only that subagent receives the profile body. The initial team approval identifies
-the selected profile and digest. Its fingerprint binds the complete profile
-provenance, so a session approval cannot authorize revised instructions under the
-same name. Changes during approval, provider startup or dependency waits are
-rejected before that subagent makes a request. A running local subagent keeps its
-immutable definition. Plugin revocation is checked at subsequent request
-reservations, immediately before provider dispatch (including after waiting for
-a shared connection), and at file-tool boundaries. It does not retract an
-already dispatched request. Refused requests that never dispatch return their
-reserved allowance without inventing native usage.
+Only the selected subagent receives its profile instructions. Check the
+profile shown on the approval. Changing a profile can invalidate an approval.
+Disabling a plugin does not recall information already sent to a provider.
 
 Proposals remain **unverified**. Inspect Work → Teams or `/team status ID`, then
 use Apply proposal or `/team integrate ID`. Applying changes uses the existing
@@ -181,38 +174,11 @@ commands; profiles do not run background learning or save model guesses.
 
 ## Context cost and verification
 
-Read-only subagents share the parent's lossless observation-shortening algorithm,
-with a separate history for each invocation. Repeated reads, lists and note retrievals
-can reference a full result already visible to that subagent; changed results can
-use bounded deltas. All tools still execute and check current policy. When a later
-request repeats the same shortened observation without another change, it receives
-a full copy. Changed data can produce another delta. Failures and
-instruction-bearing results are never reference bases. Tool IDs are normalized
-before entering subagent history so repeated provider IDs remain unambiguous.
+Only the selected subagent receives its profile instructions. Available profiles
+appear in the agent catalogue when the corresponding feature is enabled.
+Read-only and team profiles have different permissions.
 
-Full results are retained as `helper_tool_finished` journal events, scoped by the
-parent task-tool call. They are available in JSONL exports, never replayed into
-parent model context, and never reused by a different subagent invocation. This
-adds local journal storage; it does not add a model call. The existing short-lived
-subagent request limits remain in force. See
-[subagent observations](OUTPUT_SHORTENING.md#subagent-observations).
-
-Profile bodies and notes stay out of the parent prompt. With subagents enabled
-and custom subagents present, the model receives a fixed-size `agents` catalogue
-tool and an optional `profile` argument on `task`. Catalogue pages contain metadata;
-only the selected subagent receives that profile's instructions. With teams enabled
-in Build mode and team custom subagents present, the team schema gains an optional
-`profile` and the catalogue lists runnable team subagent metadata. A mixed catalogue
-shares the same bounded pagination. Disabled kinds are excluded. When no runnable
-profiles exist, these extra schemas are omitted; ordinary team requests are unchanged.
-
-`tests/python/test_agent_profiles.py` and `tests/python/test_worker_profiles.py`
-cover profile loading, catalogue paging, selected instructions, note isolation,
-team subagent proposals, denial and budget exhaustion with scripted models. An unused
-profile library adds a fixed-size catalogue schema to each request. The native
-model quality and total-token effect of profiles have not been measured, so
-profiles remain an explicit choice.
-
-The design rests on two ideas: instructions that are scoped and reusable, and a
-restricted tool set for each subagent. Gear Fifth combines them with its own
-staged-team and parent-approval contracts.
+Subagents have their own conversation histories. The parent receives the
+answer. Recorded tool results can still appear in the session log and JSONL
+export. Review exports before sharing. See [repeated tool results](OUTPUT_SHORTENING.md)
+and [usage accounting](USAGE_ACCOUNTING.md#python-subagent-dispatch).

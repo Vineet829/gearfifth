@@ -566,3 +566,46 @@ def test_filter_changed_paths_keeps_source_scope_and_selected_diff(session):
     assert js(window, "document.querySelector('.change-matches .letter').dataset.tip") == (
         "New, not yet added to git"
     )
+
+
+def test_keyboard_moves_from_the_focused_file_even_if_another_diff_is_open(session):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from test_app_web import proxy
+
+    window = session
+    window._intent('{"type":"work","view":"changes"}')
+    files = "document.querySelectorAll('.change-index .file')"
+    assert wait_for(lambda: js(window, files + ".length") == 7)
+    keys = js(window, f"[...{files}].map(row => row.dataset.key)")
+    assert window.view.work.selected != keys[3]
+    run_js(window, f"{files}[3].focus(); 1")
+    QTest.keyClick(proxy(window), Qt.Key.Key_Down)
+    assert wait_for(lambda: window.view.work.selected == keys[4])
+    assert js(window, "document.activeElement.dataset.key") == keys[4]
+
+
+def test_failed_tree_refresh_keeps_the_open_patch_and_labels_old_rows(session):
+    from dataclasses import replace
+
+    window = session
+    window._intent('{"type":"work","view":"changes"}')
+    assert wait_for(
+        lambda: js(window, "document.querySelectorAll('.change-index .file').length") == 7
+    )
+    key = "git:unstaged:src/parser.py"
+    window.controller.select_change(key)
+    assert wait_for(
+        lambda: js(window, "document.querySelector('.change-inspector').dataset.key") == key
+    )
+    window.view.set_work(git=replace(window.view.work.git, failed="Git timed out"))
+    assert wait_for(
+        lambda: js(
+            window, "document.querySelector('.change-index').innerText.includes('Git timed out')"
+        )
+    )
+    assert js(window, "document.querySelector('.change-index .file.on')?.dataset.key || ''") == key
+    assert js(
+        window, "document.querySelector('.change-index').innerText.includes('last successful')"
+    )
+    assert js(window, "document.querySelector('.change-inspector').dataset.key") == key

@@ -7,23 +7,6 @@ const SAID_MS = 6000;
 const HALTED = "The record of this session stopped.";
 const ROOM = 36; // below the last row while the person reads, so the pill covers no line
 
-// Rows of the record that Steps folds: the runtime's bookkeeping around a step.
-const QUIET = new Set([
-  "Task started",
-  "Task completed",
-  "Saved checkpoint",
-  "Loaded project instructions",
-  "Recalled session memory",
-  "Applied your guidance",
-  "Applied a team message",
-  "Shortened tool result",
-  "Updated test-driven development progress",
-  "Reset model history",
-  "Changed hold rules",
-  "Updated project memory",
-  "Changed automatic memory",
-  "Changed team settings",
-]);
 // Where the app has its own word for what the record says.
 const WORDS = { "Task put on hold": "Paused", "Task resumed": "Resumed" };
 const ICONS = {
@@ -144,19 +127,28 @@ export class ActivityPanel {
     Object.assign(this, host);
     this.body = null;
     this.filter = "steps";
-    this.notes = new Map(); // a row's key -> what is written about it, until Enter or Esc
+    this.notes = new Map(); // Row key to draft, until accepted or dropped.
+    this.nextNote = 0;
     this.clear();
   }
 
   // ---------------------------------------------------------------- what Python sends
 
   clear() {
+    clearTimeout(this.pageTimer);
+    this.page = this.nextPage = "";
+    this.nextReader = null;
+    if (this.body) this.markPage("steps");
+    this.archived = false;
+    this.earlierTasks = [];
+    this.latestTask = this.nextTask = this.nextPrompt = null;
     this.session = "";
     this.now = null;
-    this.loaded = this.closed = this.halted = false;
+    this.loaded = this.closed = this.halted = this.reconnecting = false;
     this.failure = null;
     clearTimeout(this.saidTimer);
     this.notes.clear();
+    this.ruleDraft = null;
     this.adrift = "";
     this.newTask(null);
   }
@@ -168,6 +160,8 @@ export class ActivityPanel {
 
   newTask(task) {
     this.task = task;
+    this.tasksFolded = false;
+    this.promptPart = null;
     this.said = null;
     this.rows = [];
     this.count = 0;
@@ -181,7 +175,7 @@ export class ActivityPanel {
     this.limit = DRAWN;
     this.top = ""; // the first row drawn while the person reads
     this.opened = this.current = "";
-    this.output = this.stopping = null;
+    this.preview = this.output = this.stopping = null;
     this.query = "";
     this.match = "";
     this.place = null; // where the person was before they began to find
@@ -195,8 +189,11 @@ export class ActivityPanel {
 
   message(data) {
     const before = document.activeElement, inside = this.body?.contains(before);
+    const hadTask = Boolean(this.task);
     this.take(data);
     const active = document.activeElement;
+    // The toolbar survives a cleared task. Return focus once, then let Find keep it.
+    if (inside && hadTask && !this.task && this.parts?.tools.contains(active)) return this.focusComposer();
     if (!inside || !this.body || (this.body.contains(active) && active.getClientRects().length)) return;
     if (!this.writeOn(before)) this.handOn();
   }
@@ -213,12 +210,14 @@ export class ActivityPanel {
   }
 
   take(data) {
+    if (data.section) return this.paintSection(data.section);
     if (data.packet) return this.packet(data.packet, Boolean(data.first));
     if (data.said) return this.say(data.said);
     if (data.output) return this.gotOutput(data.output);
     if (data.reset) this.clear();
     else if (data.closed) {
       this.closed = true;
+      for (const note of this.notes.values()) note.sent = false;
       this.said = null;
     }
     else if (data.failed) {
@@ -229,6 +228,7 @@ export class ActivityPanel {
   }
 
   packet(p, first) {
+    if (first) this.reconnecting = false;
     if (p.failed) {
       // The record stopped: what it showed stays, with a way to ask for it again.
       this.halted = this.loaded = true;
@@ -246,9 +246,31 @@ export class ActivityPanel {
       this.closed = this.halted = false;
       this.now = null;
     }
+    if (Array.isArray(p.earlier)) {
+      this.earlierTasks = p.earlier;
+      this.taskSignature = "";
+    }
+    if (this.page === "prompt" && (first || p.reset) && !same) this.page = "";
+    if (this.page && this.page !== "prompt" && (first || p.reset || p.now || p.earlier)) {
+      if (p.reset || (first && !same)) {
+        this.pageKey = "";
+        if (p.session !== this.session || !this.sectionBody.querySelector(".act-rule-form")) this.loadingSection();
+      }
+      if (first || !this.pageTimer || p.reset || !this.running()) {
+        clearTimeout(this.pageTimer);
+        this.pageTimer = setTimeout(() => this.readPage(), 100);
+      }
+    }
+    if (p.session !== this.session) this.ruleDraft = null;
     this.session = p.session;
     this.loaded = true;
     if (p.task === null || Number.isFinite(p.task?.started_ms)) this.task = p.task;
+    if (first && !Number.isInteger(this.nextTask)) {
+      if (Number.isInteger(this.nextPrompt)) this.promptPart = this.nextPrompt;
+      this.nextPrompt = null;
+    }
+    if (!this.archived) this.latestTask = this.task;
+    else if (p.latest) this.latestTask = p.latest;
     if (typeof p.now === "object") this.now = p.now;
     if (Number.isInteger(p.count) && p.count >= 0 && p.count < MOST) this.count = p.count;
     const gone = [];
@@ -265,6 +287,27 @@ export class ActivityPanel {
     }
     if (this.rows.length > this.count) gone.push(...this.rows.splice(this.count).filter(Boolean));
     for (const row of gone) if (this.byKey.get(row.key) === row) this.forget(row);
+    if (this.pageKey && !this.byKey.has(this.pageKey) && gone.some(row => row.key === this.pageKey)) {
+      this.pageKey = "";
+      if (this.page === "rules") {
+        if (!this.sectionBody.querySelector(".act-rule-form")) this.loadingSection();
+        this.readPage();
+      }
+    }
+    if (this.body && this.nextReader && !this.reconnecting && this.restoreReader()) return;
+    if (first && this.body && Number.isInteger(this.nextTask)) {
+      const number = this.nextTask;
+      this.nextTask = null;
+      if (this.earlierTasks.some(task => task.number === number)) {
+        this.readTask(number, this.nextPrompt);
+        return;
+      }
+      this.nextPrompt = null;
+    }
+    if (first && this.body && this.nextPage) {
+      this.selectPage(this.nextPage);
+      return;
+    }
     this.paint(older);
   }
 
@@ -290,14 +333,56 @@ export class ActivityPanel {
 
   // A control's words, in place, for a moment: always a refusal's; else only where
   // nothing else in the panel shows that it was taken.
-  say({ ok, words, action }) {
-    if (ok && !["note", "stop_job"].includes(action)) return;
-    const sent = action === "note" && [...this.notes].find(([, note]) => note.sent);
-    if (sent) {
-      // Taken, it goes; refused, it stays to be sent again.
-      if (ok) this.notes.delete(sent[0]);
-      else sent[1].sent = false;
+  say({ ok, words, action, note_id }) {
+    if (action === "section" && !this.page) return;
+    const ruleAction = ["toggle_rule", "remove_rule", "rule_option", "unwatch", "custom_rule"].includes(action);
+    if (this.body && this.page && (action === "section" || ruleAction)) {
+      // The user may have left the section while this action was running.
+      if (ruleAction && this.page !== "rules") return;
+      if (action === "custom_rule") {
+        const form = this.sectionBody.querySelector(".act-rule-form");
+        // A reply belongs to the exact submission, even after leaving and reopening Rules.
+        if (form && form.requestId !== note_id) {
+          if (ok) this.readPage();
+          return;
+        }
+        if (form && !ok) {
+          form.querySelector(".act-rule-error").textContent = words;
+          form.querySelector("fieldset").disabled = false;
+          form.remember();
+          return;
+        }
+        if (form) {
+          form.remove();
+          this.sectionBody.querySelector(".act-rule-create").hidden = false;
+        }
+      }
+      if (action === "section") {
+        this.pageSignature = "";
+        const retry = this.el("button", "link-button", "Try again");
+        retry.addEventListener("click", () => {
+          this.loadingSection();
+          this.readPage();
+        });
+        if (this.sectionBody.querySelector(".act-rule-form")) {
+          this.sectionNote.replaceChildren(words, retry);
+          return;
+        }
+        this.sectionBody.replaceChildren(this.sectionNote, retry);
+      }
+      this.sectionNote.textContent = words;
+      if (ok) this.readPage();
+      return;
+    }
+    if (ok && !["note", "stop_job", "stop_task", "export_task"].includes(action)) return;
+    if (action === "note") {
+      // Replies can arrive after a row moved, a draft changed or another note was sent.
+      const note = [...this.notes.values()].find((draft) => draft.sent && draft.sent.id === note_id);
+      if (!note) return;
+      if (ok && note.text.trim() === note.sent.text) this.notes.delete(note.key);
+      else note.sent = false;
       this.paint(true);
+      if (!note.key.startsWith(`task:${this.task?.seq}:`)) return;
     }
     if (!this.body) return;
     this.said = { ok, words: words || "That did not work." };
@@ -310,18 +395,25 @@ export class ActivityPanel {
   }
 
   gotOutput(data) {
+    if (typeof data.preview === "string") {
+      if (this.preview?.result !== data.result || this.preview.key !== this.opened) return;
+      Object.assign(this.preview, { text: data.preview, truncated: data.truncated === true });
+      this.paint(true);
+      return;
+    }
     if (this.output?.result !== data.result) return;
     Object.assign(this.output, data, { loading: false });
     this.paint();
   }
 
   control(action, fields = {}) {
-    if (!this.session || !this.task) return;
+    if (!this.session) return;
     this.send({ type: "activity", action, session: this.session, ...fields });
   }
 
   // The task's own controls, each for the task and the hold the person sees.
   steer(action) {
+    if (this.reconnecting) return;
     const hold = this.now?.hold;
     const held = hold?.state === "held" && Number.isInteger(hold.seq) && action !== "hold";
     this.control(action, { task_seq: this.task.seq, ...(held ? { hold_seq: hold.seq } : {}) });
@@ -333,9 +425,17 @@ export class ActivityPanel {
     return this.calls.get(row.calls?.[0]) || [];
   }
 
+  jobFor(row) {
+    if (row.role !== "call" || row.tool !== "background" || row.result == null) return;
+    return this.mates(row).find(other => other.role === "job" && other.launch === row.result);
+  }
+
   // The tool step an approval or a checkpoint was for. A provider may use an id again.
   stepOf(row) {
     const steps = this.mates(row).filter((other) => other.role === "call");
+    if (row.role === "job") {
+      return steps.find(step => step.tool === "background" && step.result != null && step.result === row.launch);
+    }
     return steps.find((step) => step.index > row.index) || steps.at(-1);
   }
 
@@ -351,23 +451,42 @@ export class ActivityPanel {
     return this.mates(row).findLast((other) => other.role === "approval");
   }
 
+  // Fold only an ordinary, answered request with a single identifiable, visible call.
+  receiptTarget(row) {
+    if (row.running || !row.phases?.length || row.calls?.length !== 1) return null;
+    const calls = this.mates(row).filter(other => other.role === "call" && other.calls?.length === 1);
+    if (calls.length !== 1 || !this.isStep(calls[0])) return null;
+    const call = calls[0];
+    const approved = row.right === "approved" && !row.mark;
+    const declined = row.right === "declined" && row.mark === "refused" && call.mark === "refused" && !call.running;
+    if (!approved && !declined) return null;
+    return row.key.split("approval:")[0] === call.key.split("call:")[0] ? call : null;
+  }
+
+  hookTarget(row) {
+    if (row.mark || row.running || row.calls?.length !== 1) return null;
+    const calls = this.mates(row).filter(other => other.role === "call" && other.calls?.length === 1);
+    return calls.length === 1 && this.isStep(calls[0]) ? calls[0] : null;
+  }
+
   // Whether Steps lists a row. What belongs to a step shows in that step, when it opens.
   isStep(row) {
+    if (row.role === "approval") return !this.receiptTarget(row);
+    if (row.role === "hook") return !this.hookTarget(row);
+    if (row.text === "Updated plan" && !row.running && (!row.mark || row.mark === "passed")) return false;
+    if (this.jobFor(row)) return false;
+    if (typeof row.in_steps === "boolean") return row.in_steps;
+    // Older saved packets predate the shared Steps flag.
     switch (row.role) {
       case "model":
         return !row.running && (Boolean(row.mark) || !/^Model requested |^\w+ request$/.test(row.text));
-      case "approval":
-        return Boolean(row.running) || row.right === "declined" || !this.stepOf(row);
       case "call":
         if (row.running && waits(row)) return false;
-        if (row.tool === "background" && this.mates(row).some((other) => other.role === "job")) return false;
         return !(row.mark === "refused" && this.approvalOf(row)?.right === "declined");
       case "helper":
         return !(row.running && waits(row));
-      case "hook":
-        return row.mark === "failed" || !this.stepOf(row);
       default:
-        return !QUIET.has(row.text);
+        return !this.app.work.quiet.includes(row.text);
     }
   }
 
@@ -378,8 +497,13 @@ export class ActivityPanel {
     const written = this.note ? this.home(this.opened) : ""; // what is written stays in view
     this.list = [];
     this.failures = [];
+    const followups = this.task?.followups || [];
+    const part = this.selectedPrompt();
+    const start = part ? followups[part - 1][0] : 0;
+    const end = followups[part]?.[0] ?? this.count;
     for (const row of this.rows) {
-      if (!row) continue; // not here yet: older rows follow the newest
+      if (!row || row.index < start || row.index >= end) continue;
+      if (part && row.index === start && steps && !this.finding) continue;
       if (row.mark === "failed") this.failures.push(row);
       const listed = this.finding ? terms.every((term) => wordsOf(row).includes(term)) : !steps || this.isStep(row);
       if (listed || row.key === written) this.list.push(row);
@@ -391,6 +515,9 @@ export class ActivityPanel {
     const row = this.byKey.get(key);
     if (!row) return "";
     if (this.finding || this.filter !== "steps" || this.isStep(row)) return key;
+    if (row.role === "approval") return this.receiptTarget(row)?.key || key;
+    const job = this.jobFor(row);
+    if (job) return job.key;
     const mates = this.mates(row);
     return (mates.find((other) => other !== row && this.isStep(other)) || row).key;
   }
@@ -406,6 +533,7 @@ export class ActivityPanel {
 
   // What happens now when no listed step runs: the model thinks or writes.
   liveNow() {
+    if (this.selectedPrompt() < (this.task?.followups?.length || 0)) return null;
     if (!this.running() || this.finding || this.filter !== "steps") return null;
     const { level, hold, headline } = this.now || {};
     if (level === "needs_you" || hold?.state === "held") return null;
@@ -440,15 +568,26 @@ export class ActivityPanel {
     this.detach();
     this.body = body;
     this.build();
-    this.paint();
+    if (this.nextPage && this.loaded && !this.lost()) this.selectPage(this.nextPage);
+    else this.paint();
     this.restore();
   }
 
   detach() {
     if (!this.body) return;
     this.left = this.following ? null : this.scroller.scrollTop;
+    // Keep the reading position, but wait for the new subscription before
+    // offering controls or asking for rules tied to the previously open row.
+    this.reconnecting = true;
+    this.stopping = null;
+    clearTimeout(this.pageTimer);
+    this.page = "";
+    if (this.archived) {
+      this.loaded = this.archived = false;
+      this.newTask(null);
+    }
     this.resize.disconnect();
-    this.body = this.scroller = this.box = this.said = this.output = null;
+    this.body = this.scroller = this.box = this.said = this.preview = this.output = null;
     clearTimeout(this.timer);
     clearTimeout(this.saidTimer);
     clearTimeout(this.restTimer);
@@ -459,6 +598,546 @@ export class ActivityPanel {
     this.scrollTo(this.left);
     this.look();
     this.paintPill();
+  }
+
+  navigation(view) {
+    const nav = this.el("nav", "act-pages");
+    nav.setAttribute("aria-label", "Activity views");
+    this.nav = nav;
+    for (const [index, page] of this.app.work.activity_pages.entries()) {
+      const label = page[0].toUpperCase() + page.slice(1);
+      const button = this.el("button", "chip-button", label);
+      button.dataset.page = page;
+      button.setAttribute("aria-controls", "work-content");
+      this.tip(button, label, String(index + 1));
+      button.addEventListener("click", () => this.navigate(page));
+      nav.append(button);
+    }
+    this.markPage(view === "timelines" ? "timelines" : this.nextPage || "steps");
+    return nav;
+  }
+
+  markPage(page) {
+    const focused = this.nav.contains(document.activeElement);
+    for (const button of this.nav.children) {
+      const active = button.dataset.page === page;
+      button.setAttribute("aria-pressed", String(active));
+      button.tabIndex = active ? 0 : -1;
+      if (active && focused) button.focus({preventScroll: true});
+    }
+  }
+
+  navigate(page) {
+    const view = this.app.work.view;
+    this.nextReader = null;
+    this.nextPage = "";
+    this.nextTask = this.nextPrompt = null;
+    if (page === "timelines") {
+      if (view !== page) this.send({type: "work", view: page});
+      return;
+    }
+    const target = page === "steps" ? "" : page;
+    if (view !== "activity") {
+      this.nextPage = target;
+      this.send({type: "work", view: "activity"});
+    } else if (this.page === "prompt" && !target) {
+      this.selectPage("");
+    } else if (this.archived) {
+      this.readTask();
+      this.nextPage = target;
+    } else if (!this.loaded) {
+      this.nextPage = target;
+    } else if (this.page !== target) {
+      this.selectPage(target);
+    }
+  }
+
+  buildSections() {
+    this.sectionBody = this.el("section", "act-page scroll");
+    this.sectionBody.hidden = true;
+    this.sectionBody.tabIndex = -1;
+    this.sectionBody.id = "activity-section";
+    this.sectionNote = this.el("div", "work-note");
+    this.sectionNote.setAttribute("role", "status");
+    this.body.append(this.sectionBody);
+  }
+
+  promptKey() {
+    const part = this.selectedPrompt();
+    if (!part) return `task:${this.task.seq}:event:${this.task.seq}`;
+    return this.rows[this.task.followups[part - 1][0]]?.key;
+  }
+
+  // The task may have finished while Changes was open. Older rows arrive
+  // after the first packet, so check the original key before reopening.
+  restoreReader() {
+    const reader = this.nextReader;
+    this.nextReader = this.nextTask = this.nextPrompt = null;
+    if (reader.session !== this.session) return false;
+    if (this.task?.number !== reader.task) {
+      if (this.archived || !this.earlierTasks.some(task => task.number === reader.task)) return false;
+      this.readTask(reader.task, reader.part);
+      this.nextReader = reader;
+      return true;
+    }
+    const last = this.task.followups?.length || 0;
+    if (reader.part > last) return false;
+    this.promptPart = reader.part === last ? null : reader.part;
+    const key = this.promptKey();
+    if (!key) this.nextReader = reader;
+    if (key !== reader.key) return false;
+    this.selectPage("prompt");
+    return true;
+  }
+
+  selectPage(page) {
+    this.nextReader = null;
+    const closingPrompt = this.page === "prompt" && !page;
+    if (this.archived && !closingPrompt && page !== "prompt") {
+      this.readTask();
+      return;
+    }
+    clearTimeout(this.pageTimer);
+    this.page = page;
+    this.stopping = null;
+    this.nextPage = "";
+    this.pageKey = page === "prompt" ? this.promptKey() : page === "rules" && this.opened ? this.opened : "";
+    this.reader = page === "prompt"
+      ? { session: this.session, key: this.pageKey, task: this.task.number, part: this.selectedPrompt() }
+      : null;
+    this.pageSignature = "";
+    this.sectionBody.hidden = !page;
+    this.sectionNote.textContent = "";
+    this.markPage(page === "rules" ? "rules" : "steps");
+    if (page) {
+      this.loadingSection();
+      this.readPage();
+    }
+    this.paint();
+    if (page === "prompt") this.sectionBody.focus();
+    if (closingPrompt) {
+      this.sectionBody.replaceChildren();
+      this.fullPrompt?.focus({preventScroll: true});
+    }
+  }
+
+  loadingSection() {
+    this.pageSignature = "";
+    this.sectionNote.textContent = "";
+    this.sectionBody.replaceChildren(this.sectionNote, this.el("div", "work-note", "Reading…"));
+    this.sectionBody.scrollTop = 0;
+  }
+
+  readPage() {
+    if (!this.page || !this.body || !this.session || this.reconnecting || this.lost()) return;
+    this.control("section", { page: this.page, ...(this.pageKey ? { key: this.pageKey } : {}) });
+  }
+
+  selectedPrompt() {
+    const last = this.task?.followups?.length || 0;
+    return Math.min(last, this.promptPart ?? last);
+  }
+
+  readTask(task, part = null) {
+    if (!this.session) return;
+    this.archived = this.loaded = false;
+    this.newTask(null);
+    this.selectPage("");
+    this.archived = Number.isInteger(task);
+    this.nextPrompt = part;
+    this.control("history", this.archived ? { task } : {});
+  }
+
+  openPrompt(task, part) {
+    this.nextReader = null;
+    const selected = part === (task.followups?.length || 0) ? null : part;
+    if (task.number !== this.task.number) {
+      this.readTask(task === this.latestTask ? undefined : task.number, selected);
+      return;
+    }
+    if (part === this.selectedPrompt()) {
+      if (this.finding) this.endFind();
+      this.tasksFolded = !this.tasksFolded;
+    } else {
+      this.leaveRow();
+      this.query = this.field.value = this.match = this.opened = "";
+      this.place = this.eye = null;
+      this.promptPart = selected;
+      this.tasksFolded = false;
+      this.following = true;
+      this.limit = DRAWN;
+      this.top = this.current = "";
+    }
+    this.paint(true);
+    this.tasksBefore.querySelector('[data-part="' + part + '"][data-task="' + task.number + '"]')?.focus();
+  }
+
+  // One stream per runtime task, one heading per instruction, in journal order.
+  paintTasks() {
+    const before = this.tasksBefore, after = this.tasksAfter;
+    const active = this.task.number, latest = this.latestTask;
+    const folded = this.tasksFolded, part = this.selectedPrompt();
+    const signature = JSON.stringify([active, part, folded, latest?.number, latest?.title, latest?.ended_ms, latest?.followups]);
+    if (signature === this.taskSignature) {
+      if (this.fullPrompt) this.fullPrompt.disabled = !this.promptKey();
+      return;
+    }
+    this.fullPrompt = null;
+    this.taskSignature = signature;
+    before.replaceChildren();
+    after.replaceChildren();
+    before.classList.toggle("folded", folded);
+    const tasks = [...this.earlierTasks, latest];
+    if (this.archived && !this.earlierTasks.some(task => task.number === active)) tasks.unshift(this.task);
+    let ordinal = tasks[0]?.number || 0;
+    for (const task of tasks) {
+      if (!task) continue;
+      const titles = [task.title, ...(task.followups || []).map(entry => entry[1])];
+      for (const [index, preview] of titles.entries()) {
+        const selected = task.number === active && index === part;
+        const expanded = !folded && selected;
+        const title = preview || "Untitled request";
+        const button = this.el("button", "act-task");
+        button.setAttribute("aria-expanded", String(expanded));
+        button.title = title;
+        button.dataset.number = ordinal;
+        button.dataset.task = task.number;
+        button.dataset.part = index;
+        const arrow = this.el("span", "act-disclosure", expanded ? "▾" : "▸");
+        arrow.setAttribute("aria-hidden", "true");
+        button.append(arrow, this.el("span", "act-ordinal", String(++ordinal)),
+          this.el("span", "act-prompt", title));
+        if (!expanded && task === latest && !task.ended_ms && index === titles.length - 1) {
+          button.append(this.el("span", "act-duration", "Live"));
+        } else if (!expanded && titles.length === 1) {
+          const duration = task.duration_ms ?? (task.ended_ms - task.started_ms);
+          button.append(this.el("span", "act-duration", clock(duration)));
+        }
+        button.addEventListener("click", () => this.openPrompt(task, index));
+        const above = task.number < active || (task.number === active && index <= part);
+        if (expanded) {
+          const line = this.el("div", "act-open-prompt");
+          const full = this.el("button", "link-button act-full-prompt", "Full prompt");
+          full.disabled = !this.promptKey();
+          full.addEventListener("click", () => this.selectPage("prompt"));
+          this.fullPrompt = full;
+          line.append(button, full);
+          before.append(line);
+        } else (folded || above ? before : after).append(button);
+      }
+    }
+    before.scrollTop = before.scrollHeight;
+    after.scrollTop = 0;
+  }
+
+  openRuleBuilder(specs, create) {
+    const body = this.sectionBody;
+    if (body.querySelector(".act-rule-form")) return;
+    const form = this.el("form", "act-rule-form");
+    const fields = this.el("fieldset");
+    form.append(fields);
+    fields.append(this.el("legend", "", "Create custom rule"));
+    const input = (name, tag) => {
+      const label = this.el("label");
+      const caption = this.el("span");
+      const field = this.el(tag);
+      field.name = name;
+      field.autocomplete = "off";
+      label.append(caption, field);
+      fields.append(label);
+      return {label, caption, field};
+    };
+    const when = input("condition", "select");
+    when.caption.textContent = "When";
+    for (const spec of specs) when.field.add(new Option(spec.label, spec.key));
+    const target = input("target", "input");
+    target.field.maxLength = 256;
+    const amount = input("amount", "input");
+    amount.field.type = "number";
+    amount.field.min = "1";
+    amount.field.step = "1";
+    const effect = input("effect", "select");
+    effect.caption.textContent = "Action";
+    const help = this.el("div", "act-fact");
+    const error = this.el("div", "act-rule-error");
+    error.setAttribute("role", "alert");
+    const actions = this.el("div", "act-rule-actions");
+    const save = this.el("button", "chip-button", "Save rule");
+    save.type = "submit";
+    const cancel = this.el("button", "link-button", "Cancel");
+    cancel.type = "button";
+    actions.append(save, cancel);
+    fields.append(help, error, actions);
+    let spec;
+    const explain = () => {
+      error.textContent = "";
+      help.textContent = effect.field.value === "hold"
+        ? spec.hint || "Pauses the task until you resume it."
+        : spec.notify === "limit" ? "Notifies you once per task."
+          : "Notifies you without pausing. This watch lasts until the session closes.";
+    };
+    const choose = () => {
+      const next = specs[when.field.selectedIndex];
+      if (spec?.target !== next.target) target.field.value = "";
+      spec = next;
+      target.caption.textContent = spec.target;
+      target.label.hidden = target.field.disabled = !spec.target;
+      target.field.required = !!spec.target;
+      target.field.placeholder = ["File", "Folder"].includes(spec.target)
+        ? "Exact path from the workspace root" : "Match the full text";
+      amount.caption.textContent = spec.unit;
+      amount.label.hidden = amount.field.disabled = !spec.unit;
+      amount.field.required = !!spec.unit;
+      amount.field.max = String(spec.maximum);
+      amount.field.value = spec.unit ? String(spec.default) : "";
+      effect.field.replaceChildren();
+      if (spec.pause) effect.field.add(new Option("Pause the agent", "hold"));
+      if (spec.notify) effect.field.add(new Option("Notify me", "tell"));
+      effect.field.disabled = effect.field.length === 1;
+      explain();
+    };
+    form.remember = () => {
+      this.ruleDraft = { condition: spec.key, target: target.field.value,
+        amount: amount.field.value, effect: effect.field.value };
+    };
+    const close = () => {
+      if (fields.disabled) return;
+      this.ruleDraft = null;
+      form.remove();
+      const current = body.querySelector(".act-rule-create");
+      current.hidden = false;
+      current.focus();
+      this.readPage();
+    };
+    when.field.addEventListener("change", choose);
+    effect.field.addEventListener("change", explain);
+    cancel.addEventListener("click", close);
+    form.addEventListener("change", form.remember);
+    form.addEventListener("input", form.remember);
+    form.addEventListener("keydown", event => {
+      event.stopPropagation();
+      if (event.key === "Escape") {
+        event.preventDefault();
+        close();
+      }
+    });
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      if (fields.disabled || !form.isConnected || this.page !== "rules") return;
+      const payload = {condition: spec.key, effect: effect.field.value};
+      if (spec.target) {
+        payload.target = target.field.value.trim();
+        if (!payload.target) {
+          error.textContent = "Enter a " + spec.target.toLowerCase() + ".";
+          target.field.focus();
+          return;
+        }
+      }
+      if (spec.unit) {
+        if (!/^[0-9]{1,4}$/.test(amount.field.value)) {
+          error.textContent = "Use up to four digits for " + spec.unit.toLowerCase() + ".";
+          amount.field.focus();
+          return;
+        }
+        payload.amount = amount.field.value;
+      }
+      this.ruleDraft = null;
+      form.requestId = ++this.nextNote;
+      payload.note_id = form.requestId;
+      fields.disabled = true;
+      this.control("custom_rule", payload);
+    });
+    const draft = this.ruleDraft;
+    if (draft && specs.some(item => item.key === draft.condition)) when.field.value = draft.condition;
+    choose();
+    if (draft && spec.key === draft.condition) {
+      target.field.value = draft.target;
+      amount.field.value = draft.amount;
+      effect.field.value = draft.effect;
+      explain();
+    }
+    create.hidden = true;
+    create.after(form);
+    when.field.focus({preventScroll: true});
+    form.scrollIntoView({block: "nearest"});
+  }
+
+  paintSection({ page, data }) {
+    if (!this.body || page !== this.page || !data) return;
+    if (page === "prompt") {
+      if (data.key !== this.pageKey) return;
+      const back = this.el("button", "link-button", "Back to steps");
+      back.addEventListener("click", () => this.selectPage(""));
+      const heading = this.el("div", "act-prompt-head");
+      heading.append(this.el("strong", "", "Full prompt"), back);
+      this.sectionBody.replaceChildren(heading, this.el("div", "act-prompt-text", data.text));
+      this.sectionBody.scrollTop = 0;
+      return;
+    }
+    if (page === "rules" && data.step_missing) this.pageKey = "";
+    clearTimeout(this.pageTimer);
+    this.pageTimer = null;
+    if (this.running()) this.pageTimer = setTimeout(() => this.readPage(), 2000);
+    // Keep the editor attached during live updates. Replacing it loses unsubmitted text.
+    const editor = page === "rules" && this.sectionBody.querySelector(".act-rule-form");
+    const signature = JSON.stringify(data);
+    if (this.pageSignature === signature) return;
+    if (!this.pageSignature) this.sectionNote.textContent = "";
+    this.pageSignature = signature;
+    const section = this.sectionBody, before = section.scrollTop;
+    const focused = section.contains(document.activeElement) ? document.activeElement.dataset.action : null;
+    const removing = section.querySelector(".act-rule[data-confirm]")?.dataset.confirm;
+    const opened = new Set([...section.querySelectorAll("details[open]")].map(d => d.dataset.id));
+    const editorTop = editor && editor.contains(document.activeElement) ? editor.offsetTop : null;
+    const body = editor ? document.createDocumentFragment() : section;
+    if (!editor) body.replaceChildren(this.sectionNote);
+    const heading = (text) => body.append(this.el("div", "act-group", text));
+    const line = (text, parent = body) => parent.append(this.el("div", "act-fact", text));
+    const button = (label, action, parent = body) => {
+      const b = this.el("button", "link-button", label);
+      b.dataset.action = label;
+      b.addEventListener("click", action);
+      parent.append(b);
+      return b;
+    };
+    const details = (label, value = "") => {
+      const box = this.el("details");
+      box.dataset.id = label;
+      box.open = opened.has(label);
+      const summary = this.el("summary", "", label);
+      summary.dataset.action = label;
+      if (value) summary.append(this.el("span", "muted", "   " + value));
+      box.append(summary);
+      body.append(box);
+      return box;
+    };
+    if (page === "rules") {
+      const active = data.rules.filter(row => row[2]).length;
+      const off = data.rules.length - active;
+      const count = data.rules.length ? active + " on" + (off ? " · " + off + " off" : "") : "none set";
+      const title = this.el("div", "act-group act-rule-head", "Stops and watches");
+      title.append(this.el("span", "muted", count));
+      body.append(title);
+      const groups = new Map([
+        ["Stop points", "Stop points · pause the task"], ["Limits", "Limits"],
+        ["Watches", "Watches · notify only"], ["Notes", "Notes"],
+      ]);
+      let cancelRemoval;
+      for (const [group, label] of groups) {
+        let first = true;
+        data.rules.forEach(([rule, text, on, kind], index) => {
+          const meta = data.rule_meta?.[index];
+          const watch = meta?.watch ?? (kind === "tell");
+          if ((meta?.group ?? (watch ? "Watches" : "Stop points")) !== group) return;
+          if (first) heading(label);
+          first = false;
+          const row = this.el("div", "act-rule");
+          row.classList.toggle("is-off", !on);
+          const head = this.el("div", "act-rule-head", text);
+          head.append(this.el("span", "act-rule-state", on ? "On" : "Off"));
+          const actions = this.el("div", "act-rule-actions");
+          row.append(head);
+          if (meta?.usage) row.append(this.el("div", "muted", meta.usage));
+          if (rule === data.held_rule) row.append(this.el("div", "act-fact", "Task paused here"));
+          row.append(actions);
+          body.append(row);
+          const token = JSON.stringify([rule, text, watch]);
+          const action = (caption, doIt) => {
+            const b = button(caption, doIt, actions);
+            b.dataset.action = caption + ":" + rule;
+            return b;
+          };
+          const showActions = (confirm, focus = false) => {
+            actions.replaceChildren();
+            if (row.dataset.confirm) cancelRemoval = null;
+            delete row.dataset.confirm;
+            if (confirm) {
+              cancelRemoval = () => showActions(false);
+              row.dataset.confirm = token;
+              const question = rule === data.held_rule
+                ? "Remove rule? The task will stay paused." : "Remove rule?";
+              actions.append(this.el("span", "", question));
+              const keep = action("Keep", () => showActions(false, true));
+              action("Remove", () => {
+                showActions(false, true);
+                this.control(watch ? "unwatch" : "remove_rule", { rule });
+              }).classList.add("act-rule-delete");
+              if (focus) keep.focus({preventScroll: true});
+              return;
+            }
+            if (!watch) action(on ? "Turn off" : "Turn on", () => this.control("toggle_rule", { rule }));
+            const remove = action("Remove", () => {
+              cancelRemoval?.();
+              showActions(true, true);
+            });
+            if (focus) remove.focus({preventScroll: true});
+          };
+          row.addEventListener("keydown", event => {
+            if (event.key === "Escape" && row.dataset.confirm) {
+              event.stopPropagation();
+              showActions(false, true);
+            }
+          });
+          showActions(removing === token);
+        });
+      }
+      if (!data.rules.length) line("Pause before an action or set a fence.");
+      const watches = data.option_groups?.some(group => group.startsWith("Watches")) ?? !!this.pageKey;
+      const menu = details(watches ? "Add a stop point or watch" : "Add a stop point");
+      data.options.forEach((text, option) => {
+        const group = data.option_groups?.[option];
+        if (group && group !== data.option_groups[option - 1]) {
+          menu.append(this.el("div", "act-rule-group", group));
+        }
+        button(text, () => this.control("rule_option", {
+          option, ...(this.pageKey ? { key: this.pageKey } : {}),
+        }), menu);
+      });
+      if (data.builder?.length) {
+        const create = button("Create custom rule", () => this.openRuleBuilder(data.builder, create));
+        create.classList.add("act-rule-create");
+        create.hidden = !!editor;
+        if (this.ruleDraft && !editor) this.openRuleBuilder(data.builder, create);
+      }
+      if (editor) {
+        for (const child of [...section.children]) {
+          if (child !== editor && child !== this.sectionNote) child.remove();
+        }
+        section.insertBefore(body, editor);
+      }
+      if (data.rungs.length) {
+        const scope = details("Actions by scope");
+        if (editor) section.append(scope);
+        for (const [name, count, marks] of [...data.rungs].reverse()) {
+          line([name, count, marks, name === data.fence ? "your fence" : ""].filter(Boolean).join(" · "), scope);
+        }
+      }
+    } else {
+      heading("Chapters");
+      if (!data.chapters.length) line("Nothing yet");
+      for (const chapter of data.chapters) {
+        const box = details(chapter.title, clock(chapter.duration));
+        if (!chapter.steps.length) line("No recorded steps", box);
+        for (const [at, text, right, key] of chapter.steps) {
+          const label = [clock(at), text, right].filter(Boolean).join(" · ");
+          const target = key ? this.byKey.get(key) : this.rows.find(row => row?.at === at && row.text === text);
+          if (!target) line(label, box);
+          else button(label, () => {
+            this.selectPage("");
+            this.endFind();
+            this.filter = "all";
+            this.show(target.key);
+          }, box);
+        }
+      }
+      for (const [label, items] of [["Ahead", data.ahead], ["Still open", data.open], ...Object.entries(data.files)]) {
+        if (!items.length) continue;
+        const box = details(label[0].toUpperCase() + label.slice(1), String(items.length));
+        for (const item of items) line(item, box);
+      }
+    }
+    if (focused) [...section.querySelectorAll("[data-action]")].find(n => n.dataset.action === focused)?.focus({preventScroll: true});
+    section.scrollTop = before + (editorTop === null ? 0 : editor.offsetTop - editorTop);
   }
 
   build() {
@@ -478,10 +1157,13 @@ export class ActivityPanel {
     this.controls = el("div", "act-controls");
     line.append(this.dot, this.word, this.time, this.rest, this.controls);
     this.second = this.fit(el("div", "act-line"), "");
+    this.forecast = this.fit(el("div", "act-line"), "");
     this.split = el("div", "act-split");
     this.plan = el("button", "act-plan");
+    this.plan.setAttribute("aria-expanded", "false");
+    this.tip(this.plan, "Open checklist", "");
     this.plan.addEventListener("click", () => this.send({ type: "work", view: "plan" }));
-    bar.append(line, this.second, this.split, this.plan);
+    bar.append(line, this.second, this.forecast, this.split, this.plan);
 
     const tools = el("div", "act-tools");
     const find = el("div", "search act-find");
@@ -505,7 +1187,7 @@ export class ActivityPanel {
     this.failed.addEventListener("click", () => this.goToFailure());
     this.chosen = el("button", "chip-button act-filter");
     this.chosen.setAttribute("aria-haspopup", "menu");
-    this.tip(this.chosen, "What is listed");
+    this.tip(this.chosen, "Step filters, chapters, export and background commands", "");
     this.chosen.addEventListener("click", () => this.filterMenu());
     tools.append(find, this.failed, this.chosen);
 
@@ -529,7 +1211,14 @@ export class ActivityPanel {
     frame.append(this.scroller, this.pill);
     this.empty = el("div", "act-empty");
     this.alone = el("div", "act-note act-alone");
-    this.body.replaceChildren(bar, tools, this.alone, frame, this.empty);
+    this.tasksBefore = el("div", "act-tasks scroll");
+    this.tasksAfter = el("div", "act-tasks scroll");
+    this.taskSignature = "";
+    this.returnTask = el("button", "link-button", "Back to the current task");
+    this.returnTask.addEventListener("click", () => this.readTask());
+    this.returnTask.hidden = true;
+    this.body.replaceChildren(this.returnTask, bar, this.tasksBefore, tools, this.alone, frame, this.tasksAfter, this.empty);
+    this.buildSections();
     this.parts = { bar, tools, frame };
     this.scroller.addEventListener("wheel", (event) => this.wheeled(event), { passive: true });
     this.scroller.addEventListener("scroll", () => this.scrolled());
@@ -540,21 +1229,57 @@ export class ActivityPanel {
     this.box.addEventListener("pointermove", () => this.aim(true));
     this.box.addEventListener("pointerdown", () => this.aim(true));
     this.box.addEventListener("pointerleave", () => this.aim(false));
-    this.resize = new ResizeObserver(() => this.steady(() => {}));
+    // The compact layout can shrink the prompt list to one line without
+    // changing its contents. Keep the open prompt beside its own steps.
+    const prompts = this.tasksBefore;
+    let promptHeight = 0;
+    this.resize = new ResizeObserver(entries => {
+      for (const {target} of entries) {
+        if (target === this.scroller) this.steady(() => {});
+        if (target !== prompts || !prompts.clientHeight) continue;
+        const height = prompts.clientHeight;
+        if (height < promptHeight) {
+          const focus = document.activeElement;
+          if (prompts.contains(focus) && !focus.closest(".act-open-prompt")) {
+            focus.scrollIntoView({block: "nearest"});
+          } else if (this.fullPrompt) prompts.scrollTop = prompts.scrollHeight;
+        }
+        promptHeight = height;
+      }
+    });
     this.resize.observe(this.scroller);
+    this.resize.observe(prompts);
   }
 
   paint(all = false) {
     if (!this.body) return;
+    const unavailable = !this.loaded || (this.archived && this.page !== "prompt") || this.lost() || Boolean(this.failure);
+    this.returnTask.hidden = !this.archived || Boolean(this.task && !this.failure);
+    this.tasksBefore.hidden = this.tasksAfter.hidden = Boolean(this.page || !this.task || this.failure);
+    if (unavailable && this.page) { this.page = ""; this.markPage("steps"); clearTimeout(this.pageTimer); }
+    this.sectionBody.hidden = !this.page;
+    if (this.page) {
+      clearTimeout(this.timer);
+      for (const part of Object.values(this.parts)) part.hidden = true;
+      this.empty.hidden = this.alone.hidden = true;
+      return;
+    }
     const state = !this.loaded ? (this.closed ? "closed" : "loading") : this.failure ? "failed" : !this.task ? "none" : "";
     for (const part of Object.values(this.parts)) part.hidden = Boolean(state);
     this.empty.hidden = !state;
     this.paintAdrift();
     if (state) {
+      if (state === "none") {
+        this.parts.tools.hidden = false;
+        this.relist();
+        this.paintTools();
+      }
       this.paintEmpty(state);
       return;
     }
     this.empty.state = "";
+    this.parts.frame.hidden = this.tasksFolded;
+    this.paintTasks();
     this.makeRoom();
     this.steady(() => {
       this.relist();
@@ -586,7 +1311,10 @@ export class ActivityPanel {
     } else if (state === "closed") {
       this.stateBox(this.empty, "", "Not connected", "The steps of a task appear here once Gear Fifth runs again.");
     } else {
-      this.stateBox(this.empty, "", "Nothing has run yet", "Each step of a task appears here as it happens, with its time and its outcome.");
+      const box = this.stateBox(this.empty, "", "Nothing has run yet", "Each step of a task appears here as it happens, with its time and its outcome.");
+      const commands = this.el("button", "link-button", "Background commands");
+      commands.addEventListener("click", () => this.send({type: "work", view: "jobs"}));
+      box.append(commands);
     }
   }
 
@@ -621,7 +1349,9 @@ export class ActivityPanel {
   // The one more thing worth a line, strongest first: [tone, words].
   aside() {
     const { now, task } = this;
+    this.timedStep = null;
     const plain = (text) => String(text ?? "").replace(/[▓≈↺✓✗]\s*/g, "").trim();
+    if (now?.told && !this.said) return ["asks", now.told];
     if (this.said) return [this.said.ok ? "" : "asks", this.said.words];
     if (!now || (this.lost() && !task.ended_ms)) return ["", ""];
     const hold = now.hold?.state === "held" ? now.hold : null;
@@ -632,6 +1362,7 @@ export class ActivityPanel {
     if (!task.ended_ms && now.eye?.length) return ["asks", "Keep an eye · " + plain(now.eye[0])];
     const step = now.usual && !task.ended_ms && this.list.findLast((row) => row.running && row.kind === "run" && row.role === "call");
     if (step) {
+      this.timedStep = step;
       const spent = Date.now() - task.started_ms - began(step);
       return [spent > now.usual.high_ms ? "asks" : "", `Step time ${sofar(spent)} · usually ${span(now.usual.low_ms, now.usual.high_ms)}`];
     }
@@ -656,6 +1387,9 @@ export class ActivityPanel {
     // The line keeps its place until the task ends: it comes and goes with every step.
     if (words) this.lined = true;
     this.second.hidden = !words && (!this.lined || !this.running());
+    const forecast = this.running() && now?.you && now.usual && words.startsWith("Step time ") ? now.you : "";
+    this.set(this.forecast, forecast);
+    this.forecast.hidden = !forecast;
     this.paintSplit();
     this.paintPlan();
   }
@@ -668,13 +1402,14 @@ export class ActivityPanel {
         : now.level === "needs_you" ? [["review", "Review request"]]
           : now.holding ? [["resume", "Cancel"]]
             : now.hold?.state === "stepping" || !now.can_control ? [] : [["hold", "Pause"]];
-    const signature = wanted.map((each) => each.join(":")).join();
+    const signature = JSON.stringify([this.reconnecting, wanted]);
     if (this.controls.signature === signature) return;
     this.controls.signature = signature;
     const before = this.controls.contains(document.activeElement) ? document.activeElement.dataset.control : "";
     this.controls.replaceChildren(...wanted.map(([action, label]) => {
       const button = this.el("button", action === "review" ? "link-button" : "btn plain", label);
       button.dataset.control = action;
+      button.disabled = this.reconnecting;
       button.addEventListener("click", () => (action === "review" ? this.review() : this.steer(action)));
       return button;
     }));
@@ -708,7 +1443,7 @@ export class ActivityPanel {
 
   paintPlan() {
     const plan = this.now?.plan;
-    this.plan.hidden = !plan?.total || Boolean(this.task.ended_ms && plan.done >= plan.total);
+    this.plan.hidden = !plan?.total || this.archived;
     const signature = JSON.stringify(plan || null);
     if (this.plan.hidden || this.plan.signature === signature) return;
     this.plan.signature = signature;
@@ -725,7 +1460,7 @@ export class ActivityPanel {
     words.append(this.el("span", "tabular", `${plan.done} of ${plan.total}`));
     if (plan.current) words.append(document.createTextNode(" · " + plan.current));
     this.fit(words, words.textContent);
-    this.plan.replaceChildren(track, words);
+    this.plan.replaceChildren(this.el("span", "act-plan-name", "Plan"), track, words, this.icon("down", "small"));
     this.plan.setAttribute("aria-label", `Plan: ${words.textContent}`);
   }
 
@@ -753,7 +1488,7 @@ export class ActivityPanel {
     const failure = this.lastFailure();
     this.failed.hidden = !failure || this.finding;
     this.chosen.hidden = this.finding;
-    const name = this.filter === "steps" ? "Steps" : "Everything";
+    const name = this.filter === "steps" ? "Summary" : "Everything";
     if (this.chosen.name !== name) {
       this.chosen.name = name;
       this.chosen.replaceChildren(document.createTextNode(name), this.icon("down", "tiny"));
@@ -768,25 +1503,35 @@ export class ActivityPanel {
     this.matched.hidden = !matched;
   }
 
+  setFilter(filter) {
+    this.filter = filter;
+    this.limit = DRAWN;
+    this.top = "";
+    this.paint(true);
+    if (this.following) this.scrollTo(this.scroller.scrollHeight);
+    this.look();
+  }
+
   filterMenu() {
-    const choose = (filter) => () => {
-      this.filter = filter;
-      this.limit = DRAWN;
-      this.top = "";
-      this.paint(true);
-      if (this.following) this.scrollTo(this.scroller.scrollHeight);
-      this.look();
-    };
+    const seq = this.task?.seq;
+    const choose = (filter) => () => this.setFilter(filter);
     this.openMenu({
       anchor: this.chosen,
       entries: [
-        { title: "Steps", sub: "What the agent did", tick: this.filter === "steps", run: choose("steps") },
-        { title: "Everything", sub: "The whole record of the task", tick: this.filter === "all", run: choose("all") },
+        { title: "Summary", sub: "What the agent did", tick: this.filter === "steps", run: choose("steps") },
+        { title: "Everything", sub: "All events for this prompt", tick: this.filter === "all", run: choose("all") },
+        ...this.archived ? [] : [
+          { title: "Chapters", run: () => this.selectPage("chapters") },
+          ...(seq ? [{ title: "Export this task", run: () => this.control("export_task", { task_seq: seq }) }] : []),
+          { title: "Background commands", run: () => this.send({type: "work", view: "jobs"}) },
+        ],
       ],
     });
   }
 
   search(query) {
+    this.nextReader = null;
+    if (query.trim()) this.tasksFolded = false;
     if (!this.place && query.trim())
       this.place = { following: this.following, top: this.scroller.scrollTop, opened: this.opened, first: this.top, limit: this.limit };
     this.query = query;
@@ -859,6 +1604,13 @@ export class ActivityPanel {
 
   // Open a row and put it in view, drawn or not.
   show(key) {
+    this.nextReader = null;
+    const row = this.byKey.get(key);
+    if (row) this.tasksFolded = false;
+    if (row && this.task?.followups?.length) {
+      const part = this.task.followups.filter(([index]) => index <= row.index).length;
+      this.promptPart = part === this.task.followups.length ? null : part;
+    }
     this.stop();
     if (this.opened !== key) this.leaveRow();
     this.opened = this.current = key;
@@ -889,14 +1641,28 @@ export class ActivityPanel {
     return start;
   }
 
+  // The time column is as wide as its widest time, not a whole character wider for each
+  // colon, so the times start on the panel's text line (--at stays the stand-in until then).
+  measureTimes(widest) {
+    const pattern = widest.replace(/\d/g, "0");
+    if (pattern === this.timePattern) return;
+    const probe = this.scroller.appendChild(this.el("span", "act-at act-at-probe", pattern));
+    const width = probe.getBoundingClientRect().width;
+    probe.remove();
+    if (!width) return; // not laid out yet: measured on the next paint
+    this.timePattern = pattern;
+    this.scroller.style.setProperty("--at-w", `${width}px`);
+  }
+
   paintRows(all) {
     const start = this.drawn();
     this.top = this.list[start]?.key || "";
     this.earlier.hidden = !start;
     if (start) this.set(this.earlier, `Earlier steps (${start.toLocaleString()})`);
     if (this.opened && !this.list.some((row) => row.key === this.opened)) this.moveOpened();
-    const longest = clock(Math.max(this.running() ? Date.now() - this.task.started_ms : 0, this.rows.findLast(Boolean)?.at || 0)).length;
-    this.scroller.style.setProperty("--at", String(Math.max(4, longest)));
+    const widest = clock(Math.max(this.running() ? Date.now() - this.task.started_ms : 0, this.rows.findLast(Boolean)?.at || 0));
+    this.scroller.style.setProperty("--at", String(Math.max(4, widest.length)));
+    this.measureTimes(widest);
     const rows = start ? this.list.slice(start) : this.list;
     const active = document.activeElement, inside = this.box.contains(active);
     const kept = new Set(rows.map((row) => row.key));
@@ -909,7 +1675,7 @@ export class ActivityPanel {
     for (const row of rows) {
       let item = this.nodes.get(row.key);
       if (!item) this.nodes.set(row.key, (item = this.newRow(row.key)));
-      if (all || item.row !== row || item.was || this.opened === row.key) this.paintRow(item, row);
+      if (all || item.row !== row || item.was || this.opened === row.key || row.running) this.paintRow(item, row);
       if (item === node) node = node.nextElementSibling;
       else this.box.insertBefore(item, node);
     }
@@ -944,7 +1710,7 @@ export class ActivityPanel {
   // Another row opens, or none. What was written about this one stays, for when it opens again.
   leaveRow() {
     if (!this.note?.text.trim()) this.notes.delete(this.opened);
-    this.output = this.stopping = null;
+    this.preview = this.output = this.stopping = null;
   }
 
   newRow(key) {
@@ -1070,7 +1836,9 @@ export class ActivityPanel {
         result.push(["", row.role === "approval" ? "" : right]);
       else if (row.role === "job") result.push(["", "running"]);
       else result.push(["dots", ""]);
-      if (!waits(row)) result.push(["since", began(row)]);
+      const timedApproval = row.role === "approval" && this.now?.level === "needs_you" &&
+        this.now.since_ms === this.task.started_ms + began(row);
+      if (!waits(row) && row !== this.timedStep && !timedApproval) result.push(["since", began(row)]);
       return result.filter(([tone, words]) => tone || words);
     }
     const counts = /^(?:\+(\d+))?\s?(?:−(\d+))?$/.exec(right);
@@ -1107,6 +1875,7 @@ export class ActivityPanel {
   // ---------------------------------------------------------------- an opened row
 
   toggle(key) {
+    this.nextReader = null;
     this.current = key;
     if (this.opened === key) this.close();
     else {
@@ -1140,7 +1909,13 @@ export class ActivityPanel {
   // The rows that Steps folded into this one, with the model's request before it.
   folds(row) {
     if (this.finding || this.filter !== "steps" || !["call", "job", "approval"].includes(row.role)) return [];
-    const parts = this.mates(row).filter((other) => other !== row && !this.isStep(other) && other.role !== "helper");
+    const parts = this.mates(row).filter(other => {
+      if (other === row || other.role === "helper") return false;
+      if (other.role === "approval") return this.receiptTarget(other) === row;
+      if (other.role === "hook") return this.hookTarget(other) === row;
+      if (other.role === "call" && other.tool === "background") return this.jobFor(other) === row;
+      return !this.isStep(other);
+    });
     const call = row.role === "call" ? row : this.stepOf(row);
     for (let i = (call || row).index - 1; i >= 0 && this.rows[i]; i--) {
       const other = this.rows[i];
@@ -1181,7 +1956,7 @@ export class ActivityPanel {
     let box = item.querySelector(".act-detail");
     if (!box) {
       box = this.el("div", "act-detail");
-      for (const name of ["links", "ask", "note", "phases", "lines", "output"]) box.append((box[name] = this.el("div", "act-" + name)));
+      for (const name of ["links", "ask", "note", "phases", "lines", "excerpt", "output"]) box.append((box[name] = this.el("div", "act-" + name)));
       item.append(box);
     }
     const links = this.actions(row);
@@ -1192,7 +1967,7 @@ export class ActivityPanel {
         link.addEventListener("click", () => this.act(name, item.row));
         return link;
       }));
-    const asking = this.stopping === row.key && links.some(([name]) => name === "stop");
+    const asking = this.stopping === row.key && links.some(([name]) => name === "stop" || name === "stop-task");
     this.part(box.ask, String(asking), () => (asking ? this.askStop(item) : []));
     this.paintNote(box.note, row.key);
     const phases = this.phases(row);
@@ -1200,26 +1975,75 @@ export class ActivityPanel {
       phases.flatMap(([at, label]) => [this.el("span", "act-exact", `${clock(at)}.${String(Math.floor(at) % 1000).padStart(3, "0")}`), this.el("span", "", label)]));
     const lines = this.details(row);
     this.part(box.lines, JSON.stringify(lines), () => lines.map((line) => this.el("div", "", line)));
+    this.paintExcerpt(box.excerpt, row);
     this.paintOutput(box.output, row);
     for (const part of box.children) part.hidden = !part.childElementCount;
+  }
+
+  paintExcerpt(box, row) {
+    const failed = row.mark === "failed" && row.result && !row.job;
+    if (failed && !this.reconnecting && this.opened === row.key &&
+        (this.preview?.key !== row.key || this.preview.result !== row.result)) {
+      this.preview = { key: row.key, result: row.result };
+      this.control("output", { result: row.result, preview: true });
+    }
+    const excerpt = failed && this.preview?.result === row.result && this.preview.key === row.key &&
+      this.output?.key !== row.key ? this.preview : null;
+    this.part(box, JSON.stringify(excerpt), () => excerpt?.text ? [
+      this.el("div", "", excerpt.truncated ? "Output excerpt · truncated" : "Output excerpt"),
+      this.el("pre", "", excerpt.text),
+    ] : []);
+  }
+
+  // Use the session's exact path. A Git row for the same name may hold other edits.
+  sessionChange(row) {
+    if (this.reconnecting || !row.target || !["edit", "write"].includes(row.tool)
+        || row.running || !row.result || (row.mark && row.mark !== "passed")
+        || !row.phases?.some(([phase]) => phase === "Finished")) return;
+    const matches = this.app.work.changes.filter((file) => file.path === row.target);
+    if (matches.length === 1) return matches[0];
+  }
+
+  refreshChangeLink() {
+    const item = this.nodes.get(this.opened);
+    if (item && ["edit", "write"].includes(item.row.tool)) this.paintDetail(item, item.row);
   }
 
   // What can be done about a row: [name, label], as they apply.
   actions(row) {
     const result = [];
+    if (this.sessionChange(row)) result.push(["change", "View in Changes"]);
     const entry = this.entryOf(row);
     if (entry) result.push(["show", entry.kind === "approval" && entry.state === "open" ? "Review request" : "Show in conversation"]);
-    else if (row.launch ?? row.result) result.push(["output", this.output?.key === row.key ? "Hide its output" : "Read its output"]);
-    if (this.running() && this.now?.can_control && row.role !== "job" && row.text !== "Task started")
+    else if ((row.job || row.mark !== "failed") && (row.launch ?? row.result)) {
+      const open = this.output?.key === row.key;
+      result.push(["output", row.job ? (open ? "Hide launch details" : "Launch details")
+        : (open ? "Hide its output" : "Read its output")]);
+    }
+    if (this.reconnecting) return result;
+    if (!this.archived && this.running() && this.now?.can_control && row.role !== "job") {
       result.push(["note", row.parent ? "Note to the main agent" : "Note about this step"]);
-    if (row.role === "job" && row.running && row.right !== "stopping" && !this.closed) result.push(["stop", "Stop job"]);
+      if (!row.parent && (row.running || row.text === "Task started" || row.index === this.count - 1)) {
+        if (this.now.hold?.state === "held") result.push(["step", "Run one step"], ["resume", "Resume task"]);
+        else if (!this.now.holding && this.now.hold?.state !== "stepping") result.push(["hold", "Hold before next step"]);
+        result.push(["stop-task", "Stop task"]);
+      }
+    }
+    if (!this.archived && row.role === "job" && row.running && row.right !== "stopping" && !this.closed) result.push(["stop", "Stop job"]);
+    if (!this.archived && row.role === "job" && row.job) result.push(["jobs", "Command output"]);
     return result;
   }
 
   act(name, row) {
     if (name === "show") this.reveal(this.entryOf(row));
+    else if (name === "change") {
+      const file = this.sessionChange(row);
+      if (!file) return this.refreshChangeLink();
+      this.openChange(file.key);
+    } else if (name === "jobs") this.send({type: "work", view: "jobs", job: row.job});
     else if (name === "note") this.writeNote(row);
-    else if (name === "stop") {
+    else if (["hold", "resume", "step"].includes(name)) this.steer(name);
+    else if (name === "stop" || name === "stop-task") {
       this.stopping = row.key;
       this.paint(true);
       this.nodes.get(row.key)?.querySelector("[data-act=keep]")?.focus({ preventScroll: true });
@@ -1266,12 +2090,15 @@ export class ActivityPanel {
       this.paint(true);
       item.firstElementChild.focus({ preventScroll: true });
     };
+    const job = item.row.role === "job";
+    const taskSeq = this.task.seq;
     return [
-      this.el("span", "", "Stop this job?"),
+      this.el("span", "", job ? "Stop this job?" : "Stop this task?"),
       ask("keep", "Keep it running", done),
       ask("stop-now", "Stop", () => {
         const row = item.row;
-        this.control("stop_job", { job: row.job, call: row.calls?.[0] || "" });
+        if (job) this.control("stop_job", { job: row.job, call: row.calls?.[0] || "" });
+        else this.control("stop_task", { task_seq: taskSeq, confirmed: true });
         done();
       }),
     ];
@@ -1320,15 +2147,16 @@ export class ActivityPanel {
       });
       box.replaceChildren(input, this.el("span", "act-note-keys"));
     }
-    const over = this.overFor(note);
+    const over = note.sent ? "Sending…" : this.overFor(note);
     this.part(box.lastElementChild, over, () => {
-      const drops = [this.keycap("Esc"), document.createTextNode("drops")];
+      const drops = [this.keycap("Esc"), document.createTextNode(note.sent ? "closes" : "drops")];
       return over ? [document.createTextNode(over), ...drops] : [this.keycap("⏎"), document.createTextNode("sends"), ...drops];
     });
   }
 
   // Why a note cannot be sent any more.
   overFor(note) {
+    if (this.reconnecting) return "Refreshing activity…";
     if (!note.key.startsWith(`task:${this.task?.seq}:`)) return "Its task has ended.";
     if (!this.running()) return "This task has ended.";
     return this.byKey.has(note.key) ? "" : "This step is gone.";
@@ -1362,8 +2190,9 @@ export class ActivityPanel {
     const right = /^(?:(?:<1|\d+) ms|\d+s|\d+(?::\d\d)+|running)$/.test(row.right || "") ? "" : row.right || "";
     const what = row.command ? "Ran " + row.command : row.text;
     const about = `${clock(row.at)}, ${what}${right ? " " + right : ""}`;
-    note.sent = true;
-    this.control("note", { task_seq: this.task.seq, about: [...about].slice(0, 390).join(""), text });
+    note.sent = { id: ++this.nextNote, text };
+    this.control("note", { note_id: note.sent.id, task_seq: this.task.seq, about: [...about].slice(0, 390).join(""), text });
+    this.paint(true);
   }
 
   dropNote(note) {
@@ -1431,13 +2260,20 @@ export class ActivityPanel {
     if (!this.scroller || !this.still()) return (this.eye = null);
     const frame = this.scroller.getBoundingClientRect();
     const inView = [];
-    let above = null;
-    for (const item of this.box.children) {
-      const rect = item.firstElementChild.getBoundingClientRect();
+    // Locate the first visible row without measuring every earlier step on each scroll.
+    const rows = this.box.children;
+    let start = 0, end = rows.length, above = null;
+    while (start < end) {
+      const mid = Math.floor((start + end) / 2);
+      const rect = rows[mid].firstElementChild.getBoundingClientRect();
       if (rect.bottom <= frame.top) {
-        above = [item, rect.top];
-        continue;
-      }
+        above = [rows[mid], rect.top];
+        start = mid + 1;
+      } else end = mid;
+    }
+    for (let index = start; index < rows.length; index++) {
+      const item = rows[index];
+      const rect = item.firstElementChild.getBoundingClientRect();
       if (rect.top >= frame.bottom || inView.length > 40) break;
       inView.push([item, rect.top]);
     }
@@ -1557,7 +2393,9 @@ export class ActivityPanel {
     const keys = [...this.box.children].map((item) => item.dataset.key);
     if (!keys.length) return;
     const at = keys.indexOf(this.current);
-    const visible = Math.max(1, Math.floor(this.scroller.clientHeight / 28) - 1);
+    const item = this.box.firstElementChild;
+    const stride = item.querySelector(".act-row").offsetHeight + parseFloat(getComputedStyle(item).paddingBottom);
+    const visible = Math.max(1, Math.floor(this.scroller.clientHeight / stride) - 1);
     const next = { up: at - 1, down: at + 1, pageup: at - visible, pagedown: at + visible, home: 0, end: keys.length - 1 }[to];
     if (next < 0 && at <= 0 && !this.earlier.hidden) {
       this.earlier.focus({ preventScroll: true });
@@ -1575,7 +2413,12 @@ export class ActivityPanel {
   back(event) {
     event.preventDefault();
     event.stopPropagation();
-    if (this.note) this.dropNote(this.note);
+    if (this.page === "prompt") this.selectPage("");
+    else if (this.page) {
+      this.selectPage("");
+      this.nav.querySelector("[data-page=steps]")?.focus();
+    } else if (this.archived && !this.query && !this.opened) this.readTask();
+    else if (this.note) this.dropNote(this.note);
     else if (this.stopping) {
       this.stopping = null;
       this.paint(true);
@@ -1596,11 +2439,12 @@ export class ActivityPanel {
       return;
     }
     if (event.target.closest("input, textarea")) return;
+    if (this.page) return;
     const moves = { ArrowUp: "up", ArrowDown: "down", Home: "home", End: "end", PageUp: "pageup", PageDown: "pagedown" };
     const row = this.byKey.get(this.current), name = event.key.toLowerCase();
     const listed = this.scroller.contains(event.target);
     // A key that is held down acts once.
-    if (event.repeat && (event.key === "Enter" || (listed && ["h", ".", "m", "!", "/"].includes(name)))) {
+    if (event.repeat && (event.key === "Enter" || (listed && ["h", ".", "m", "!", "/", "e"].includes(name)))) {
       event.preventDefault();
       event.stopPropagation();
       return;
@@ -1615,6 +2459,7 @@ export class ActivityPanel {
       this.field.focus();
       this.field.select();
     } else if (event.key === "!") this.goToFailure();
+    else if (name === "e" && !this.finding) this.setFilter(this.filter === "steps" ? "all" : "steps");
     else if (name === "h" && this.running()) {
       if (now?.hold?.state === "held" || now?.holding) this.steer("resume");
       else if (now?.can_control) this.steer("hold");

@@ -14,12 +14,14 @@ from pathlib import Path
 import regex
 
 from .. import repomap
+from ..command_lines import report_runner
 from ..execution import Executor, environment, passed_variables
 from ..execution.jobs import JobStore
 from ..execution.logs import LogStore
 from ..modes import MODES
 from ..policy import PolicyState, fingerprint, prepared
 from ..protocol import GearFifthError
+from ..runner_reports import reported_counts
 from . import documents, python_syntax, regex_cost
 from . import filesystem as fs
 from .search import Walker
@@ -386,6 +388,8 @@ class ToolRegistry:
             field(self.config, "mode", "plan"),
             field(self.config, "approval", "always"),
             enforcement,
+            command_rules=field(self.config, "command_rules", {}),
+            deny_unapproved=field(self.config, "deny_unapproved", False),
         )
         self.policy.denied_tools = set(field(self.config, "denied_tools", []))
         self.pass_env = passed_variables(self.config)
@@ -940,11 +944,15 @@ class ToolRegistry:
                 action = await self.prepare(action, context)
             mode = field(context, "mode", self.policy.mode)
             self.policy.mode = mode
-            self.policy.check(action, self.spec(action["call"]["name"]))
-            if action["effects"] != ["read"] and self.policy.approval != "auto":
+            rule = self.policy.check(action, self.spec(action["call"]["name"]))
+            if action["effects"] != ["read"] and (self.policy.approval != "auto" or rule == "ask"):
                 if (
                     not field(context, "approved", False)
-                    or field(context, "approval_fingerprint", action["fingerprint"])
+                    or field(
+                        context,
+                        "approval_fingerprint",
+                        None if rule == "ask" else action["fingerprint"],
+                    )
                     != action["fingerprint"]
                 ):
                     raise GearFifthError(
@@ -1363,6 +1371,10 @@ class ToolRegistry:
         if hint and len(hint.encode()) < budget:
             result = bound(result, budget - len(hint.encode()))
             result["output"] += hint
+        if not result["truncated"] and len(result["output"].encode()) <= budget:
+            counts = reported_counts(report_runner(action["call"]["arguments"]["command"]), outcome)
+            if counts:
+                result["test_counts"] = counts
         return result
 
     def _recall(self, action: dict, context=None) -> dict:

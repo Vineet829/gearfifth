@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 from ..modes import current_mode
 from ..presentation import commands_note, session_answer
+from ..work_panel import ACTIVITY_PAGES, QUIET, WORK_DESTINATIONS, WORK_TABS, work_tab
 from .activity import valid_activity_fields
 from .diffs import first_rows, fold, gaps, preview, review_files
 from .jobs import job_output_data
@@ -68,7 +69,7 @@ INTENTS: dict[str, dict[str, tuple[type, int | None]]] = {
     "restart": {},
     "choose_folder": {},
     "attach_files": {},
-    "work": {"view": (str, 16)},
+    "work": {"view": (str, 16), "job": (str, 16)},
     "move": {},
     "setting": {"name": (str, 32), "text": (str, 32)},
     "setting_on": {"name": (str, 32), "on": (bool, None)},
@@ -102,6 +103,7 @@ OPTIONAL = {
     ("answer", "key"),
     ("details", "next"),
     ("job_output", "next"),
+    ("work", "job"),
     ("model", "in_use"),
     ("open_file", "reveal"),
 }
@@ -111,7 +113,7 @@ EDIT_ACTIONS = {"cut", "copy", "paste", "select_all", "undo", "redo"}
 CHOICES = {"once", "session", "deny"}
 ANSWER_BY = {"key", "mouse", "activation"}
 ANSWER_KEYS = {"y", "s", "n", "enter", "space"}
-WORK_VIEWS = {"activity", "plan", "changes", "jobs", "usage", "timelines", ""}
+WORK_VIEWS = {*WORK_DESTINATIONS, ""}
 MESSAGE_BYTES = 4_000_000
 OUTPUT_SHOWN = 24_000  # the end of a step's output the page shows
 
@@ -163,6 +165,12 @@ def parse_intent(raw: str) -> Intent | None:
     ):
         return None
     if kind == "work" and fields["view"] not in WORK_VIEWS:
+        return None
+    if (
+        kind == "work"
+        and "job" in fields
+        and (fields["view"] != "jobs" or not re.fullmatch(r"job-[A-Za-z0-9_-]{12}", fields["job"]))
+    ):
         return None
     if kind in {"job_output", "job_stop"} and (
         re.fullmatch(r"job-[A-Za-z0-9_-]{12}", fields["id"]) is None
@@ -688,13 +696,17 @@ def work_data(view: ViewModel) -> dict:
     background commands and usage."""
     from .text import shown
 
-    work, status = view.work, view.status
+    work = view.work
     tree = work.git
     selected = next(
         (item for item in [*work.changes, *tree.files] if item.key == work.selected), None
     )
     return {
         "open": work.open,
+        "tabs": list(WORK_TABS.items()),
+        "tab": work_tab(work.view),
+        "activity_pages": ACTIVITY_PAGES,
+        "quiet": QUIET,
         "view": work.view,
         "timelines": dict(work.timelines),
         "loading": work.loading,
@@ -785,8 +797,7 @@ def work_data(view: ViewModel) -> dict:
             "partial": work.usage.incomplete,
         },
         "context": {
-            "tokens": status.context_tokens,
-            "window": status.context_window,
+            "message": shown(work.context_message),
             "detail": shown(work.context_detail) if work.context_detail else "",
         },
     }

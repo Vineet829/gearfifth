@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 from test_core import Provider, answer, call
 
+from gearfifth.activity import ActivityModel
 from gearfifth.config import default_config
 from gearfifth.core import Agent
 from gearfifth.core.team_worker import ScopedTools
@@ -156,6 +157,23 @@ def files(folder):
 
 
 # 1. Actions that cannot be undone
+
+
+@pytest.mark.parametrize("tool", ["shell", "background"])
+async def test_auto_stops_before_launching_an_unrecognized_program(lab, agent_for, tool):
+    helper = lab.workspace / "project-helper"
+    helper.write_text("#!/bin/sh\necho started > marker.txt\n")
+    helper.chmod(0o700)
+    user = User("n")
+    proposal = call(tool, {"command": "./project-helper --version"}, "c")
+    run = agent_for([proposal, answer()], user, approval="auto")
+    await run.run()
+    assert len(user.asked) == 1
+    assert user.asked[0]["classification"]["label"] == "unknown"
+    assert user.asked[0]["scopes"] == ["once"]
+    assert len(run.kinds("tool_call_rejected")) == 1
+    assert not run.kinds("tool_started")
+    assert not (lab.workspace / "marker.txt").exists()
 
 
 async def test_deleting_in_plain_and_compound_forms_is_asked_with_the_exact_text(lab, agent_for):
@@ -771,3 +789,152 @@ async def test_a_remembered_script_run_is_asked_again_after_the_script_changes(l
     await run.run()
     assert len(user.asked) == 4
     assert (lab.workspace / "out.txt").read_text() == "one\n"
+
+
+async def test_command_rules_are_enforced_and_recorded(agent_for):
+    user = User("y")
+    run = agent_for(
+        [shell("echo allowed", "a"), shell("echo denied", "b"), shell("echo asked", "c"), answer()],
+        user,
+        approval="remember",
+        command_rules={"allow": ["echo allowed"], "ask": ["echo asked"], "deny": ["echo denied"]},
+    )
+    await run.run()
+    assert len(user.asked) == 1
+    assert [(e["call_id"], e["permission_source"]) for e in run.kinds("tool_started")] == [
+        ("a", "command_rules.allow"),
+        ("c", "command_rules.ask"),
+    ]
+    assert [e["call_id"] for e in run.kinds("tool_call_rejected")] == ["b"]
+    model = ActivityModel()
+    for event in run.journal.events:
+        model.feed(event)
+    rows = model.snapshot(int(time.time() * 1000)).timeline
+    details = {row.step_ids: row.detail for row in rows if row.operation}
+    assert "Allowed by command rule" in details[("a",)]
+    assert "Blocked by command rule" in details[("b",)]
+    assert "Approved once as required by command rule" in details[("c",)]
+
+
+@pytest.mark.parametrize("tool", ["shell", "background"])
+async def test_unattended_ask_never_launches_or_prompts(lab, agent_for, tool):
+    user = User("y")
+    run = agent_for(
+        [call(tool, {"command": "echo started > marker.txt"}, "blocked"), answer()],
+        user,
+        approval="auto",
+        deny_unapproved=True,
+        command_rules={"ask": ["echo"]},
+    )
+    await run.run()
+    assert not user.asked and not run.agent.policy.pending
+    assert not run.kinds("tool_started")
+    assert "--deny-unapproved" in run.kinds("tool_call_rejected")[0]["error"]["message"]
+    assert not (lab.workspace / "marker.txt").exists()
+
+
+async def test_command_history_distinguishes_remembering_from_reusing_a_grant(agent_for):
+    user = User("s", "y")
+    run = agent_for(
+        [shell("echo first", "a"), shell("echo first", "b"), shell("echo second", "c"), answer()],
+        user,
+        approval="remember",
+    )
+    await run.run()
+    assert len(user.asked) == 2
+    assert [e["permission_source"] for e in run.kinds("tool_started")] == [
+        "approved_session",
+        "session",
+        "approved_once",
+    ]
+
+
+async def test_foreground_allow_does_not_authorize_a_background_job(agent_for):
+    user = User("n")
+    run = agent_for(
+        [call("background", {"command": "echo test"}, "job"), answer()],
+        user,
+        approval="remember",
+        command_rules={"allow": ["echo test"]},
+    )
+    await run.run()
+    assert len(user.asked) == 1
+    assert not run.kinds("tool_started")
+
+
+async def test_auto_distinguishes_search_text_from_a_nested_read_before_launch(lab, agent_for):
+    (lab.workspace / "notes.txt").write_text("mentions .env\n")
+    (lab.workspace / ".env").write_text("private test fixture\n")
+    user = User("n")
+    run = agent_for(
+        [
+            shell("grep -n -F '.env' notes.txt", "search"),
+            shell('echo "$(cat .env)"', "read"),
+            answer(),
+        ],
+        user,
+        approval="auto",
+    )
+    await run.run()
+    assert len(user.asked) == 1
+    assert "Names a protected file: .env" in user.asked[0]["reason"]
+    assert [e["call_id"] for e in run.kinds("tool_started")] == ["search"]
+    assert [e["call_id"] for e in run.kinds("tool_call_rejected")] == ["read"]
+    assert "private test fixture" not in str(run.results())
+
+
+async def test_steps_record_the_actual_approval_for_a_write_without_leaking_it_to_reads(agent_for):
+    user = User("y")
+    run = agent_for(
+        [
+            call("write", {"path": "example.txt", "content": "hello"}, "edit"),
+            call("read", {"path": "example.txt"}, "read"),
+            answer(),
+        ],
+        user,
+        approval="remember",
+    )
+    await run.run()
+    assert [e.get("permission_source") for e in run.kinds("tool_started")] == [
+        "approved_once",
+        None,
+    ]
+
+
+async def test_step_directory_and_test_counts_survive_replay(lab, agent_for, monkeypatch):
+    from test_core import project_python
+
+    project_python(lab.root, monkeypatch)
+    backend = lab.workspace / "packages" / "backend"
+    backend.mkdir(parents=True)
+    (backend / "test_totals.py").write_text(
+        "import pytest\ndef test_yes(): pass\ndef test_no(): assert False\n"
+        "def test_skip(): pytest.skip()\n"
+    )
+    run = agent_for(
+        [
+            shell("python3 -m pytest -q", "tests", cwd="packages/backend"),
+            shell("pwd", "root"),
+            answer(),
+        ],
+        User("y", "y"),
+        approval="auto",
+    )
+    await run.run()
+    test, root = run.kinds("tool_started")
+    assert test["working_directory"] == "packages/backend"
+    assert "working_directory" not in root
+    failed, pwd = (event["result"] for event in run.kinds("tool_finished"))
+    assert failed.get("test_counts") == {"passed": 1, "failed": 1, "skipped": 1}, failed
+    assert "test_counts" not in pwd
+
+    model = ActivityModel()
+    for event in run.journal.events:
+        model.feed(event)
+    rows = model.snapshot(int(time.time() * 1000)).timeline
+    test_step = next(row for row in rows if row.operation and row.step_ids == ("tests",))
+    assert test_step.mark == "failed"
+    for line in ("Directory · packages/backend", "Passed · 1", "Failed · 1", "Skipped · 1"):
+        assert test_step.detail.count(line) == 1
+    root_step = next(row for row in rows if row.operation and row.step_ids == ("root",))
+    assert not any(line.startswith("Directory") for line in root_step.detail)

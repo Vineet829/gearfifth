@@ -277,6 +277,12 @@ def _chapter(part: _Part, title: str, mark: str, now_ms: int, lines=()):
         open=part.running(),
         lines=tuple(lines),
         step_ids=tuple(fact.id for fact in part.facts),
+        # Intermediate model turns propose the operations listed separately.
+        source_seqs=tuple(
+            fact.source_seq
+            for fact in part.facts
+            if fact.source_seq and (fact.kind != "think" or "reply" in fact.flags)
+        ),
     )
 
 

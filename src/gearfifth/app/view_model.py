@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from itertools import count
 
+from ..session_usage import Usage
 from .sessions import SessionRow
 from .text import step_sentence
 from .timelines import empty_timelines
@@ -359,6 +360,12 @@ class ChangedFile:
     letter: str = ""
     kind: str = ""
     omitted: bool = False
+    # A single-line label may contain escapes. Keep the original for file requests.
+    original_path: str | None = None
+
+    @property
+    def source_path(self) -> str:
+        return self.path if self.original_path is None else self.original_path
 
     @property
     def key(self) -> str:
@@ -394,15 +401,6 @@ class WorkingTree:
     total: int = 0
     truncated: bool = False
     failed: str = ""  # git could not be read: why, in plain words
-
-
-@dataclass
-class Usage:
-    tasks: int = 0
-    model_calls: int = 0
-    input_tokens: int = 0
-    output_tokens: int = 0
-    incomplete: bool = False  # some attempt reported no usage: counts are partial
 
 
 @dataclass
@@ -462,8 +460,7 @@ def job_rows(records) -> list[JobRow]:
 
 @dataclass
 class Work:
-    """The work panel: the plan, the changed files, background commands, usage. The
-    activity is the runtime's record; its packets go to the page as they come."""
+    """Activity, Changes and Jobs, plus data for the composer's context report."""
 
     open: bool = False
     view: str = "activity"
@@ -486,7 +483,14 @@ class Work:
     job_output: dict = field(default_factory=dict)  # the opened row's (app/jobs.py)
     job_stops: dict = field(default_factory=dict)  # stops asked for: why one did not work
     context_detail: str = ""
+    context_message: str = ""
     usage: Usage = field(default_factory=Usage)
+
+    @property
+    def remembered_view(self):
+        from ..work_panel import remembered_view
+
+        return remembered_view(self.view)
 
 
 def duration_text(seconds: float) -> str:

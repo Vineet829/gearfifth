@@ -213,6 +213,37 @@ def child_result(log, parent, child, *, timing=None, status="success", error=Non
     return log.add(8, event)
 
 
+@pytest.mark.parametrize(("tool", "past"), [("edit", "Edited"), ("write", "Wrote")])
+@pytest.mark.parametrize(
+    ("result", "outcome"),
+    [
+        ({"status": "success"}, "1s"),
+        ({"status": "failed"}, "failed"),
+        ({"error": {"code": "cancelled"}}, "stopped"),
+        ({"status": None}, "outcome unknown"),
+    ],
+)
+def test_file_action_only_claims_a_change_on_confirmed_success(tool, past, result, outcome):
+    log = Recorder()
+    log.ask(0, "Update the file")
+    log.model(1, [("file", tool, {"path": "src/level.py"})])
+    log.started(2, "file", tool, "Update src/level.py", effects=("write",))
+    log.finished(3, "file", **result)
+    verb = past if result == {"status": "success"} else tool.capitalize()
+    for events in (log.events, [log.events[0], *reversed(log.events[1:])]):
+        row = replay(events).snapshot(at(4)).timeline[-1]
+        assert (row.text, row.right) == (f"{verb} src/level.py", outcome)
+
+
+def test_cancelled_helper_write_does_not_claim_a_change():
+    log = Recorder()
+    log.ask(0, "Update the file")
+    timing = {"queued_ms": at(1), "started_ms": at(2), "ended_ms": at(3), "cancelled": True}
+    child_result(log, "parent", "child", timing=timing, tool="write")
+    row = replay(log.events).snapshot(at(9)).timeline[-1]
+    assert (row.text, row.right) == ("Subagent · Write src/level.py", "stopped")
+
+
 def test_nested_actions_keep_the_same_parent_child_identity_from_live_queue_through_replay():
     log = Recorder()
     log.ask(0, "Read the level")
@@ -1014,6 +1045,8 @@ def test_only_the_launch_receipts_background_job_gets_attached_even_after_the_ne
     log.started(
         2, "c", "background", "Run: python worker.py --private", effects=("execute", "background")
     )
+    log.events[-1]["kind"]["permission_source"] = "auto"
+    log.events[-1]["kind"]["working_directory"] = "packages/backend"
     job_id = "job-0123456789ab"
     log.finished(3, "c", output=json.dumps({"id": job_id, "state": "starting"}))
     log.ended(4, "completed")
@@ -1037,8 +1070,17 @@ def test_only_the_launch_receipts_background_job_gets_attached_even_after_the_ne
     shot = model.snapshot(at(8))
     running = next(r for r in shot.earlier[0].timeline if ":job:" in r.key)
     assert running.text == "Background job · worker.py" and running.running
+    assert running.detail.count("Permission · Auto") == 1
     assert next(r for r in shot.earlier[0].timeline if ":call:" in r.key).right == "accepted"
-    ended = {**owned, "state": "exited", "active": False, "exit_code": 1}
+    assert "Directory · packages/backend" in running.detail
+    assert not any(line.startswith("Passed ·") for line in running.detail)
+    ended = {
+        **owned,
+        "state": "exited",
+        "active": False,
+        "exit_code": 1,
+        "test_counts": {"passed": 47, "failed": 3, "skipped": 2},
+    }
     assert model.jobs([ended]) is True
     again = model.snapshot(at(9))
     job = next(r for r in again.earlier[0].timeline if r.key == running.key)
@@ -1048,6 +1090,14 @@ def test_only_the_launch_receipts_background_job_gets_attached_even_after_the_ne
         ("Process started", 2200),
     ]
     assert "The job store gives no end time." in job.detail
+    for line in (
+        "Permission · Auto",
+        "Directory · packages/backend",
+        "Passed · 47",
+        "Failed · 3",
+        "Skipped · 2",
+    ):
+        assert job.detail.count(line) == 1
     assert model.jobs([ended]) is False
     assert model.snapshot(at(9)).earlier[0].timeline is again.earlier[0].timeline
     assert not any(":job:" in r.key for r in again.timeline) and "--private" not in repr(job)
@@ -1572,3 +1622,95 @@ def test_request_and_task_details_distinguish_partial_observations(usage, qualif
             assert f"{usage['input_tokens']} input tokens" in row.detail
         if "output_tokens" in usage:
             assert f"{usage['output_tokens']} output tokens" in row.detail
+
+
+@pytest.mark.parametrize(
+    "source, note",
+    [
+        ("auto", "Permission · Auto"),
+        ("sandbox", "Permission · Sandbox"),
+        ("session", "Permission · Reused session approval"),
+        ("approved_once", "Permission · Approved once"),
+        ("approved_session", "Permission · Approved for this session"),
+        ("trusted_tools", "Permission · Trusted MCP tools"),
+        ("unexpected private text", None),
+        (None, None),
+    ],
+)
+def test_steps_keep_only_recorded_permission_sources_after_replay(source, note):
+    log = Recorder()
+    log.ask(0, "Run the tests")
+    log.model(1, [("s", "shell", {"command": "pytest"})])
+    log.started(2, "s", "shell", "Run: pytest", effects=("execute",))
+    if source:
+        log.events[-1]["kind"]["permission_source"] = source
+    model = replay(log.events)
+    started = model.snapshot(at(2)).timeline[-1]
+    log.finished(4, "s", exit_code=1, output="private failure body")
+    model.feed(log.events[-1])
+    done = model.snapshot(at(5)).timeline[-1]
+    assert done.mark == "failed"
+    assert done == replay(log.events).snapshot(at(5)).timeline[-1]
+    for step in (started, done):
+        assert "private" not in repr(step)
+        assert [line for line in step.detail if line.startswith("Permission")] == (
+            [note] if note else []
+        )
+
+
+@pytest.mark.parametrize("folder", ["", ".", "..", "/tmp/backend", "app/../sub", "a\nb", "a//b"])
+def test_step_hides_invalid_directory_and_incomplete_counts(folder):
+    log = Recorder()
+    log.ask(0, "Check tests")
+    log.model(1, [("s", "shell", {"command": "pytest"})])
+    log.started(2, "s", "shell", "Run: pytest", effects=("execute",))
+    log.events[-1]["kind"].update(working_directory=folder, permission_source="auto")
+    log.finished(
+        3, "s", exit_code=0, truncated=True, test_counts={"passed": 2, "failed": 0, "skipped": 0}
+    )
+    row = replay(log.events).snapshot(at(4)).timeline[-1]
+    assert "Permission · Auto" in row.detail
+    assert not any(
+        line.startswith(("Directory ·", "Passed ·", "Failed ·", "Skipped ·")) for line in row.detail
+    )
+
+
+def test_step_uses_the_test_exit_code_for_a_successful_undo_check():
+    log = Recorder()
+    log.ask(0, "Check the change")
+    log.started(
+        1, "s", "tdd_change_check", "Undo edit, then run: pytest", effects=("write", "execute")
+    )
+    log.events[-1]["kind"]["working_directory"] = "packages/backend"
+    log.finished(2, "s", test_exit_code=1, test_counts={"passed": 1, "failed": 1, "skipped": 0})
+    row = replay(log.events).snapshot(at(3)).timeline[-1]
+    assert row.mark != "failed"
+    assert "Directory · packages/backend" in row.detail
+    assert "Failed · 1" in row.detail
+
+
+def test_steps_fold_only_the_launch_receipt_of_the_matching_job():
+    from gearfifth.work_panel import activity_steps
+
+    log = Recorder()
+    log.ask(0, "Run two background commands")
+    job = "job-0123456789ab"
+    for offset, command in [(0, "python worker.py"), (4, "python other.py")]:
+        log.model(offset + 1, [("same", "background", {"command": command})])
+        log.started(
+            offset + 2, "same", "background", f"Run: {command}", effects=("execute", "background")
+        )
+        if offset:
+            log.finished(offset + 3, "same", status="failed")
+        else:
+            log.finished(offset + 3, "same", output=json.dumps({"id": job}))
+    model = replay(log.events)
+    model.jobs(
+        [{"id": job, "call_id": "same", "state": "running", "active": True, "created_ms": at(2)}]
+    )
+    rows = model.snapshot(at(8)).timeline
+    calls = [r for r in rows if ":call:" in r.key]
+    assert len(calls) == 2 and calls[1].mark == "failed"
+    steps = activity_steps(rows)
+    assert calls[0] not in steps and calls[1] in steps
+    assert [r.job_id for r in steps if r.job_id] == [job]

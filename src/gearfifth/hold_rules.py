@@ -97,8 +97,13 @@ def fence_checker(rule: dict, workspace: str = "") -> Callable:
         def check_class(action, counts):
             if action is None:
                 return None
-            unknown = "unknown" in flags_of(action, workspace)
-            reach = "outside" if unknown else reach_of(action, workspace)
+            flags = flags_of(action, workspace)
+            # An unknown command counts as outside, but a known network effect
+            # still reaches the highest class even if the command is unfamiliar.
+            if "network" in flags:
+                reach = "network"
+            else:
+                reach = "outside" if "unknown" in flags else reach_of(action, workspace)
             if order[reach] <= limit:
                 return None
             return f"held at your fence: {_label(action, workspace)} reaches {reach}"

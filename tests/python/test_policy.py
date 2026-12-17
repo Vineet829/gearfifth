@@ -511,7 +511,7 @@ def test_the_policy_says_who_did_not_approve(workspace):
         ("/usr/bin/python3 tool.py", ["tool.py"]),
         ("A=1 env -i B=2 node tool.js", ["tool.js"]),
         ("source env.sh && . env.sh", ["env.sh"]),
-        ("make && ./bin/run | tee out.txt", ["bin/run"]),
+        ("make && ./bin/run.sh | tee out.txt", ["bin/run.sh"]),
         ("sh build.sh > out.txt 2>&1", ["build.sh"]),
         ("python3 -m pytest tool.py", []),
         ("cat build.sh", []),
@@ -569,6 +569,13 @@ def test_the_files_a_command_runs(workspace, text, expected):
     # Each of these can be remembered with s.
     policy = PolicyState(workspace, "build", "remember")
     assert evaluate(policy, command(workspace, text))["request"]["scopes"] == ["once", "session"]
+
+
+def test_finding_a_local_executable_does_not_make_it_a_recognized_script(workspace):
+    action = command(workspace, "make && ./bin/run | tee out.txt")
+    assert script_files(workspace, action) == [str(workspace / "bin/run")]
+    policy = PolicyState(workspace, "build", "remember")
+    assert evaluate(policy, action)["request"]["scopes"] == ["once"]
 
 
 @pytest.mark.parametrize(

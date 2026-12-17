@@ -41,7 +41,7 @@ def test_late_reported_step_and_history_survive_reordering_and_completion(tmp_pa
         label = "document.querySelector('.plan-locate:not([hidden])')?.getAttribute('aria-label')"
         assert wait_for(lambda: "first of 2 marked in progress" in (run_js(window, label) or ""))
         assert "step 23 of 27" in run_js(window, label)
-        run_js(window, "document.getElementById('work-tab-plan').focus(); 1")
+        run_js(window, "document.getElementById('work-tab-activity').focus(); 1")
         for _ in range(4):
             QTest.keyClick(proxy(window), Qt.Key.Key_Tab)
             QTest.qWait(40)
@@ -92,7 +92,7 @@ def test_late_reported_step_and_history_survive_reordering_and_completion(tmp_pa
         )
         window.controller._show_plan([])
         assert wait_for(lambda: run_js(window, "!!document.querySelector('.plan-empty')"))
-        assert run_js(window, "document.activeElement.id") == "work-tab-plan"
+        assert run_js(window, "document.activeElement.id") == "work-tab-activity"
         assert window.page.console == []
     finally:
         dispose(window)

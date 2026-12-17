@@ -117,6 +117,28 @@ def test_a_class_fence_holds_before_a_step_that_reaches_past_it():
     assert check(None, Counts(point="turn")) is None
 
 
+def test_each_panel_fence_pauses_at_its_first_trigger_and_all_wider_actions():
+    from gearfifth.work_panel import rule_choices
+
+    options = [subject for _, kind, subject, _ in rule_choices("", "", False) if kind == "fence"]
+    assert options == ["look", "files", "project", "protected", "outside"]
+    actions = [
+        read("notes.txt"),
+        write("notes.txt"),
+        shell("make"),
+        shell("git commit -m update"),
+        shell("./custom.sh"),
+        action("web_fetch", effects=["network"]),
+    ]
+    counts = Counts(point="call")
+    for allowed, boundary in enumerate(options):
+        check = checker("fence", boundary)
+        for index, step in enumerate(actions):
+            assert bool(check(step, counts)) == (index > allowed), (boundary, step)
+    mixed = action("shell", command="./custom.sh", effects=["execute", "network"])
+    assert checker("fence", "outside")(mixed, counts)
+
+
 def test_a_path_fence_holds_before_a_change_outside_its_folders():
     check = checker("fence", "src/ tests/")
     counts = Counts(point="call")

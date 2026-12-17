@@ -1157,7 +1157,7 @@ def test_a_first_release_session_resumes_asking_every_time_and_can_switch_to_aut
     assert change["enforcement"] == {"kind": "host"}
     again = _flat(_run(command, env, project, "--continue", input="/status\n/quit\n").stdout)
     assert AUTO_LINE in again
-    assert "commands · permissions: Auto, asks only before destructive actions" in again
+    assert "commands · permissions: Auto, asks about destructive or unknown actions" in again
     assert len(_switches(saved)) == 1
 
 
@@ -1167,7 +1167,7 @@ def test_the_header_of_a_run_started_with_auto_shows_the_state_the_run_has(cli_e
     home, project, env, command, _ = cli_environment
     # Standard output is not a terminal: it gets the answer, the rest goes to stderr.
     shown = _flat(_run(command, env, project, "--auto", "First task").stderr)
-    assert "commands · permissions: Auto, asks only before destructive actions" in shown
+    assert "commands · permissions: Auto, asks about destructive or unknown actions" in shown
     assert "Shift-Tab switches between Ask and Auto; /ask, /auto or /sandbox chooses one" in shown
     assert "Ask:" not in shown
     assert shown.index("commands run on this machine, not sandboxed") < shown.index(AUTO_LINE)

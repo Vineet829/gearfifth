@@ -62,10 +62,8 @@ Counts saturate at integer limits instead of wrapping.
 
 ## Cancellation and limits
 
-Retry observations survive a later HTTP error, retry exhaustion, cancellation
-during backoff, and cancellation while awaiting the reply. At most two already-ready
-usage events are drained on stop: the retry aggregate and the current snapshot.
-An always-ready provider cannot delay cancellation with unlimited usage events.
+Reported usage can include earlier attempts even after a cancellation or
+error. Counts for an interrupted attempt may be incomplete.
 Nothing after visible reply content is retried.
 
 When a stop or the task's time limit comes after a request was sent again, the
@@ -85,106 +83,33 @@ when usage is unknown.
 
 ## Python subagent dispatch
 
-File teams reserve logical requests before asynchronously recording their state
-and, for a shared provider, waiting for its dispatch lock. A named profile is
-checked again immediately before entering the underlying provider stream. This
-prevents a queued request from starting after its plugin is disabled.
+Use `helper_finished.requests` and the parent usage report to review
+subagent requests. A refusal or cancellation before a provider request
+starts does not count as a model call. Where available, `attempted: false`
+identifies this case in `model_usage`.
 
-An internal dispatch marker distinguishes a reservation from an entered provider
-stream. A known refusal or cancellation before dispatch returns that reservation
-to the parent and the custom subagent's allowance. It contributes no model call or
-native-usage observation. The subagent's `model_usage` record has `attempted: false`
-and the guard/cancellation error. Independent subagents can use the released slot;
-pending subagents are not marked exhausted while active reservations can return.
+Once a request starts, it counts as an attempt even if it fails or stops.
+Reported partial usage remains visible. Unreported usage stays unknown.
+Do not assume an interrupted request was free or that resume will retry it.
 
-After dispatch, provider errors and missing usage remain attempted calls with
-incomplete coverage. A provider reporting a refusal after starting cannot erase
-that attempt or its metered events. Stopping an in-flight request still preserves
-available partial usage. If a process or persistence operation fails before its
-reservation can be reconciled, the durable outstanding reservation remains
-unknown; resume does not assume it was free or retry its original work.
-
-Read-only subagents now use the same trusted dispatch marker after selecting their
-configured role provider. A Stop or plugin revocation during awaited activity
-delivery cannot start another subagent request. A refusal before dispatch adds no
-call or usage observation; an entered provider still counts if it fails or returns
-no usage. `helper_finished.requests` and the parent report retain that distinction.
-When role attribution is enabled, an undispatched `model_usage` event also carries
-`attempted: false`. Subagent tool journals and output shortening add no model calls.
-
-The same boundary now guards main replies, reviews and both forms of compaction.
-All built-in dispatch locks are acquired before checking Stop and profile
-activation; repeated references to one lock acquire it only once. Cancellation
-during steering, reservation persistence or a lock wait cannot start a later
-request. Custom provider adapters retain their hooks, and entering one counts as
-an attempted call even if it subsequently refuses execution.
-
-Manual compaction owns the session's busy state until completion or failure, so
-another task, compaction or mode change cannot race its history replacement.
-Failed initialization also releases the busy state and cancellation watchers,
-allowing a later retry. Failed or stopped compaction preserves existing history
-and any usage from requests that actually started.
+Manual compaction occupies the session until it finishes. A failed or
+cancelled compaction preserves the existing history and any reported usage.
 
 ## Context and compaction
 
-Gear Fifth shortens repeated tool results and repeated command lines in the model's
-context while keeping raw results in the session log; tools still run on each
-call (see [repeated tool observations](OUTPUT_SHORTENING.md)). The base prompt
-and tool descriptions are kept small, tool outputs are bounded, and Anthropic
-requests include prompt-cache hints for eligible prefixes.
+Gear Fifth can [shorten repeated results](OUTPUT_SHORTENING.md) and summarize
+long conversations to stay within a model's context window. The session log
+retains the original messages and recorded tool results. A summary can omit
+details. Restate important constraints or ask the agent to reopen the source.
 
-Between tasks, compaction can keep the newest task when its self-contained
-contents fit within a quarter of the conversation. During a task, Gear Fifth
-first tries to summarize the preceding history while keeping the active task.
-If the retained material alone would use as much space as the original, it
-includes the active task in the summary. References to older results expand
-before their originals leave the conversation. Resume reconstructs the same
-context from the journal.
+Use `/details context` to inspect current usage. Estimates may differ from
+provider counts, especially after resuming or compacting a session. Run
+`/compact [focus]` to request a summary with an optional focus. A summary
+request consumes tokens even if Gear Fifth keeps the original conversation.
 
-Summarized tasks also retain what you typed, in order, with newer corrections
-taking precedence. Each request has a 2,000-byte UTF-8 allowance. Longer entries
-keep their opening and their latest text with a marker where the middle was
-omitted. A correction sent while the agent was working gets priority at the
-end of that entry, including when the task spans multiple summaries. The
-numbered entries and omission notices share 12,000 bytes. When they exceed that
-budget, Gear Fifth keeps the first request and the most recent requests that fit.
-Attachment contents stay outside this copy. Raw requests remain in the session
-log. After compaction, `/details context` uses an estimate until the next model
-reply reports usage.
-
-If the provider rejects the summary request for size before it starts answering,
-Gear Fifth can retry once with excerpts of large tool results and the final
-answer. Each excerpt keeps the beginning and end and marks the omitted byte
-count. The retry keeps tool calls paired with their results, including their
-error status. Skill text, folder-instruction results and earlier outputs needed
-to interpret a visible reference stay intact. The session log retains the
-original results.
-
-Before applying an automatic summary, Gear Fifth measures the rebuilt
-conversation in serialized UTF-8 bytes, including retained user requests and
-any results that need expanding. It keeps the original conversation when the
-replacement would take the same space or more and records the attempt's usage.
-After a failed automatic summary, new input can trigger another attempt once
-the conversation has grown, even if the provider has yet to report a new token
-count.
-An explicit `/compact [focus]` can still keep a longer summary you requested.
-
-Automatic compaction defaults to `compact_for = "window"` in `[limits]`, which
-checks the last reported context size against 80% of a known window at task
-start. Between tool rounds, Gear Fifth estimates the next input and reserves
-the full output limit the adapter will send. When the adapter leaves the reply
-limit to the server, Gear Fifth reserves a quarter of the window, up to 8,192
-tokens. If the reply limit alone fills the known window, Gear Fifth sends the
-task request directly and lets the server answer or report the limit.
-
-After a metered reply, Gear Fifth records the provider, model and byte sizes
-of the system prompt, tool definitions and conversation covered by that
-reply. When new tools become available or more history is included, it adds
-the growth to the previous native count when estimating the next request.
-The estimate also works after a session is reopened. The usage report keeps
-the provider's original measurement.
-
-To also consider earlier compaction based on expected token savings, set:
+The default `compact_for = "window"` in `[limits]` uses the model's context
+window. To allow earlier summaries based on estimated token savings, set
+the following in your configuration.
 
 ```toml
 [limits]
@@ -198,17 +123,6 @@ from 0 to 1000, and are rounded to 0.001. These are explicit assumptions saved
 with the session; Gear Fifth does not fetch live prices. The cache-write ratio is the
 full write rate, not an extra surcharge.
 
-Early compaction uses the observed model replies per task after at least three
-finished tasks and a context of at least 64,000 tokens. It requires positive
-estimated savings of at least three times the summary cost. This is a forecast:
-summary length, cache reuse, future task length and retained information can
-differ from the assumptions. The summary request itself consumes tokens. The
-default window setting keeps this forecast disabled.
-
-## Tests
-
-Offline tests in `tests/python/test_providers.py`, `test_core.py`,
-`test_helper_dispatch.py` and `test_worker_dispatch.py` cover cumulative
-snapshots, retry costs kept through later errors, unknown and legacy coverage,
-cancellation with ready usage events, and dispatch reservations. They use local
-fixtures, consume no model quota and do not establish token savings.
+Estimated savings depend on future tasks, summary length and cache reuse.
+Actual costs may differ. The default window setting leaves early compaction
+based on savings off.

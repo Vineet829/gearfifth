@@ -110,19 +110,3 @@ run that file of the project you are in.
 The existing total limits of 50 skills, 32 profiles and 32 MCP servers still
 apply. Standalone resources have priority; an incompatible or corrupt bundle is
 skipped as a whole with a warning, leaving the base app usable.
-
-## Tests and tradeoffs
-
-`tests/python/test_plugins.py` and `tests/python/test_plugin_runtime.py` cover
-digest-bound review, install, enable, upgrade, disable and removal; source
-changes after review; invalid, linked, oversized and incompatible bundles;
-scoped notes; lazy, exactly approved MCP servers; and revocation during a task.
-Installed but disabled bundles add nothing to model requests. Enabled bundles
-add their skill and custom subagent metadata to the catalogue, which costs request
-bytes even when a task does not use them. The effect on native token counts and
-model quality has not been measured.
-
-The design rests on versioned bundles, namespaces and explicit lifecycle
-actions (install, enable, disable, upgrade, remove). It is Gear Fifth's own
-format and makes no claim of compatibility with other plugin formats or of a
-quality or efficiency gain.

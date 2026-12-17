@@ -49,13 +49,27 @@ Start Gear Fifth in your project folder and click **Timelines** above the
 message box. The keyboard shortcut is **Ctrl-\\**, including while you have
 a draft. **Ctrl-G** returns to that draft. The graph also opens with
 `/timelines`, **F4**, or **g** in Activity. Opening the graph turns on
-recording for the project and saves its starting point. If your session was
-started in your home folder, use `/quit` and start it again with
+recording for the project and saves its starting point. When the workspace
+is your entire Desktop or home folder, automatic recording stays off until
+you explicitly run `/checkpoint --whole-workspace` in that session. This can
+take a long time. To save just one project, start Gear Fifth with
 `gearfifth --workspace /path/to/your/project`.
 
 A checkpoint saves your files and conversation. A branch gives an agent its
 own copy to work in. **Working on** names the branch open in your conversation.
 Selecting a checkpoint lets you inspect an earlier version.
+
+The default summary shows file changes, manual checkpoints, task endings,
+restores and branch starting points. Each branch also keeps its latest point
+visible so you can resume it, even if its last action was a read. In the
+summary, Parent follows the visible history. Checkpoint activity includes
+the steps since that visible parent. For example, a test that writes a
+tracked output file gets its own point. A test that only prints a report
+appears in the next point’s activity.
+
+Press `e` in Checkpoints or choose **Show all** in the app to see every
+saved point. Press `e` again or choose **Summary** to collapse the graph.
+Find and links to hidden points from Steps open the full history.
 Use **Find** above the graph to locate a checkpoint by title, branch or
 exact number such as `#12`. You can move between matches across branches
 while keeping your current conversation open.
@@ -75,7 +89,7 @@ parent across a fork. Selecting it keeps you in your active session.
 
 - Press `c` or click **Save checkpoint** while the agent is idle to save the
   current files and conversation. The graph selects the new checkpoint.
-- Select a checkpoint and press `v` or click **Steps** to see the completed
+- Select a checkpoint and press `v` or click **Checkpoint activity** to see the completed
   steps since its parent. Use the arrow keys and Enter to read their details.
   Esc returns to that checkpoint.
 - Choose **Changes since parent** (`d` in the terminal) to see which files
@@ -87,7 +101,7 @@ parent across a fork. Selecting it keeps you in your active session.
   a new branch. When tools run together they can share one checkpoint. The
   retry starts at the last saved point before that group began.
 - Under **More**, **Create branch** (`f`) saves a branch for later.
-  **Open new branch** (`r`) creates a copy at that checkpoint and opens it.
+  **Create & switch** (`r`) creates a copy at that checkpoint and opens it.
   Your original branch stays available in **Branches**.
 - Press `l` to list the current checkpoint of each timeline. Select a saved
   timeline and press Enter to open it.

@@ -76,6 +76,16 @@ def test_untrusted_page_cannot_supply_native_answers_or_unrelated_fields(action,
     assert intent(action, **fields) is None
 
 
+def test_removed_usage_tab_falls_back_to_activity(tmp_path):
+    path = tmp_path / "desktop.json"
+    path.write_text('{"work_view":"usage"}')
+    assert load(path).work_view == "activity"
+    assert parse_intent('{"type":"work","view":"usage"}') is None
+    path.write_text('{"work_view":"plan"}')
+    assert load(path).work_view == "activity"
+    assert parse_intent('{"type":"work","view":"plan"}')
+
+
 def test_settings_remember_timelines_and_steps_expose_their_record_identity(tmp_path):
     path = tmp_path / "desktop.json"
     assert save(path, AppSettings(work_view="timelines"))

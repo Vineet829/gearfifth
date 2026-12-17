@@ -88,6 +88,9 @@ is given on the command line: skipping it would drop settings that restrict,
 such as `approval` and `denied_tools`. A trusted project's file is held to the
 same rule, and so is your file for the `gearfifth mcp` commands.
 
+Use [command rules](CLASSIFIER.md#command-rules) to allow, ask about or block
+individual commands in both interfaces.
+
 `denied_tools` and each hook's `tools` take tool names. A name that is not a
 tool of the session stops Gear Fifth with the list of tool names and the
 closest one, since a misspelt name would deny or guard nothing; letter case
@@ -276,7 +279,7 @@ and command output do. The lines above and below the message box and the status
 line under it span the window.
 
 Each tool step shows on its own line as it happens, in the words of the Activity
-panel and the desktop app (one table, `step_words.py`): a bullet and what it did,
+panel and the desktop app: a bullet and what it did,
 such as `● Read notes.md`, `● Searched "strip(" in src`, `● Ran pytest -q`,
 `● Started in background: python3 dev_server.py` or `● Ran a subagent: Find
 the callers of parse`; while it runs, `● Running pytest -q`, `● Reading notes.md`;
@@ -430,8 +433,24 @@ tokens to model requests.
 On a terminal 120 columns wide or more, Activity opens in a 42-column panel
 beside the conversation. Focusing Timelines gives the graph about half the
 terminal width, up to 96 columns. On smaller screens it opens over the chat,
-using the available width up to the same limit. Returning to the composer
-restores the usual Activity width. The message box, status line and approval
+using the available width up to the same limit. Each tab remembers its width
+while you browse. To widen Steps on startup, press **F3** then **w**, or
+click **Widen**. Clicking empty space in the panel also gives it keyboard
+focus. With the panel focused, **w** or **Shift+W** toggles the current
+tab's width. While typing in Find or a note, use the clickable width control.
+In Steps, **t** opens Watch for the selected command
+or file. Press it again or press Esc to return to the same step. Find and
+the Summary or Everything menu stay available during Watch.
+Returning to the composer restores the usual Activity width.
+
+Use **←** or **→** while browsing to switch between **Activity** and
+**Changes**. Each tab keeps its selection, scroll position and filter.
+For example, if you leave **Rules** to inspect a diff, the next arrow
+returns you to **Rules**. Press **1** to go directly to **Steps**.
+
+In the desktop app, the arrows beside Close widen the panel across all views.
+Click again to restore its previous width. The divider still sets the saved
+width. The arrows hide when there is no room to resize beside the chat. The message box, status line and approval
 box keep the full width.
 
 A heavier divider shows when the panel has keyboard focus. **Last failure**
@@ -442,12 +461,19 @@ Answered approvals show their recorded decision beside a neutral dot.
 Click **Timelines** above the message box or press **Ctrl-\\** to open the
 checkpoint graph. **F4** also opens it. **Ctrl-G** returns to the same place in
 your unsent draft. Select a checkpoint and choose **Parent** (`p`) to follow
-its history or **Changes since parent** (`d`) to inspect its edits. To start
+its history, **Checkpoint activity** (`v`) to review completed steps since its
+parent, or **Changes since parent** (`d`) to inspect its edits. To start
 an agent there, choose **Start agent here**, type the task and press **Enter**. The panel
 selects the branch named for that task. Under **More**, **Create branch**
-saves a copy for later. **Open new branch** creates a copy and opens it.
+saves a copy for later. **Create & switch** creates a copy and opens it.
 
-In **Checkpoints**, click **Find** or press `/` to locate a checkpoint by
+**Checkpoints** starts in Summary. Reads, plan updates and commands that leave
+the files unchanged appear in **Checkpoint activity** at the next visible point.
+For example, select the task end and press `v` to see the final test run.
+Press `e` to switch between Summary and All. The app offers **Show all** and
+**Summary**. Find opens the full history and keeps it open on the result.
+
+Click **Find** or press `/` to locate a checkpoint by
 title, branch name or sequence number such as `#12`. Matches stay in the
 graph alongside their neighbors.
 **Enter** or **Down** selects the next match, **Up** selects the previous one,
@@ -475,29 +501,47 @@ to copy the displayed hunk with its original line breaks. Choose
 **F4** on a branch to see its latest checkpoint on the graph.
 [Checkpoint controls and storage](UNDO.md#try-another-approach-from-a-checkpoint)
 
+The first row holds **Activity** and **Changes**. Click a label or the line beneath
+it to switch tabs. Short panels omit the lines. In color terminals the plan
+meter uses equal-width pixel segments when there is space for each step.
+
 ```text
-│  Activity                          0:43
-│  Plan  ━━━━━━ ━━━━━━ •────  2 of 3 done
+│       Activity            Changes
+│  ━━━━━━━━━━━━━━━━━━ ───────────────────
+│
+│         Steps  Timelines  Rules
+│
+│  ▪ Working                  Pause  0:43
 │
 │  Step time            5s · usually 6–9s
 │  Needs you within about 15s
 │
-│  Timeline   Find     17–21 of 21 · Live
-│   0:33 · Updated plan          2/3 done
-│   0:34 · Model requested a command
-│   0:34 · Approval · pytest     approved
-│   0:38 · Saved checkpoint
-│   0:38 • Command started · pytest
+│  Plan   ▀▀▀▀▀ ▀▀▀▀▀ ▀▀▀▀▀   2 of 3 done
+│  Update the tests
 │
-│  1 Track  2 Rules  3 Agent  4 Session
+│  Find   Summary ↓              8 · Live
+│
+│  0:00 · Task started
+│  0:04 · Read src/parser/names.py     1s
+│  0:05 · Read src/parser/core.py      1s
+│  0:06 · Read src/parser/util.py      1s
+│  0:12 · Searched files · src         1s
+│  0:22 · Edited …/names.py        +14 −9
+│  0:31 · Wrote docs/parser.md        +18
+│  0:38 • Command started · pytest
+│
+│
+│
 │
 │  Scroll steps · Ctrl-G browse · F2 hide
 ```
 
-The timeline gives each read, edit, command, request, approval and reply its
-own timestamped row. The same tool row follows the action from proposal through
-execution to its result. The header counts each requested tool call once,
-including calls made by subagents. Scroll over the panel to read earlier entries while
+In **Steps**, each tool has one row from proposal through execution to its
+result. Open the row to see when you approved it and how long it waited.
+If you decline a request, the refused action shows the decision in its details.
+Pending requests and session-wide approvals keep their own rows.
+Press **e** to see **Everything**, including individual approvals and plan
+updates. Scroll over the panel to read earlier entries while
 the agent continues. The range shows where you are, and a clickable count
 shows how many new steps have arrived since you started reading. **Home** or
 **Ctrl-A** goes to the first step. **End**, **Ctrl-E** or a click on **End latest**
@@ -535,7 +579,7 @@ The request, full replies, commands and approval prompts appear in the main
 conversation. When the agent makes a short plan, each item gets a segment.
 A heavy segment marks a finished item, and a dot marks the item in progress.
 Longer plans use a continuous bar. The count gives the exact number completed.
-Click the bar or open **Plan** in **Track** to read the full checklist. Without a
+Click the bar to read the full checklist. **Esc** goes back one level. Without a
 plan, the header shows elapsed time and the number of tool steps recorded so far.
 When past runs provide a usual duration, the sidebar compares it with the
 running step. A forecast can also say when the agent expects to need you.
@@ -561,37 +605,94 @@ A row appears only while it matters: `While you were away` and what happened, wh
 nothing was pressed for 20 seconds (one row under a finished task's result); `Keep an eye` and its reason (a failed run, a
 command running long or silent, the task slipping or going in circles); `Still open`
 with a count, once the task ended or while you keep an eye; `Reach`, when a step went
-past your fence or cannot be undone; a watch that fired, for 10 seconds. At the
-bottom, links open Track, Rules, Agent and Session.
+past your fence or cannot be undone; a watch that fired, for 10 seconds. The row below **Activity**
+switches between **Steps**, **Timelines** and **Rules**.
 
 The panel uses the terminal’s background, a soft divider and a single accent for
 navigation and progress. Amber draws attention to a wait or warning. Red and
 green mark outcomes. The count stays readable in monochrome. A terminal that
 draws a mark wider than one cell gets the plain character set.
 
-Each page shows one thing, with empty rows around it:
+In **Steps**, open the **Summary** menu. Choose **Everything** for the whole
+record or press **e** to switch between these two views. The menu also opens
+**Chapters** and **Background commands**.
 
-- **Track** shows a timeline above the task's chapters. An accent dot marks the present.
+Expand a step in either interface to see how Gear Fifth allowed it, when the
+session recorded that decision. A session approval and a later use of that
+approval have different labels. Older steps keep their original evidence.
+
+Expand a command to see **Directory** when it started in a workspace subfolder,
+such as `packages/backend`. A later `cd` inside the command does not change
+that starting directory.
+
+For a completed test run, **Passed**, **Failed** and **Skipped** show the
+runner's reported counts. Gear Fifth recognizes pytest summaries, Node's
+test runner footers and Jest or Vitest JSON reports. Counts stay hidden for
+incomplete or ambiguous output, unsupported outcomes and conflicting exit codes.
+For example, `3 failed, 47 passed, 2 skipped in 4.20s` shows 47 passed,
+3 failed and 2 skipped on the expanded step.
+
+For a failed step, **Output excerpt** shows up to three lines from the end
+of its saved output. If the step is still in the conversation, use **Show in
+chat** in the terminal or **Show in conversation** in the app to return to it.
+Background jobs have their own **Command output** action.
+
+- **Chapters** (**v**) groups the steps under a timeline. An accent dot marks the present.
   A question mark in the past marks an approval, a cross marks a failed run, and
   a check marks a run that passed after failing. The dotted forecast can mark
   the next likely approval with `?` and a likely end with `◇`.
   The page lists the task's chapters (Looking around, First change, Running the tests,
-  …), each with a thin line for its length; the running one, or the one you open,
-  lists its steps, and Enter on a step scrolls the conversation to it. `Ahead`,
+  …), each with a thin line for its length. The running chapter previews recent steps.
+  Press **Enter** on a chapter to show its recorded steps, even when a filter
+  is active. Press **Enter** on the same heading again to collapse it.
+  Use **↓** to select a step and **Enter** to see its details in Steps. `Ahead`,
   `Still open` and `Files` are one row each and open in place. **v** shows only the
   edits, the runs, the failures or your turns. Opening a saved command shows its
   original output. Opening a group of saved reads takes you to its first
   individual read in the timeline.
-- **Rules**: only what is set (stop points, limits, watches), `Add a stop point`,
-  and the fence, whose ladder opens in place. Enter turns a stop point off or on, or
-  ends a watch.
-- **Agent**: eight rows at most (model, mode and permissions, context, tools,
-  servers, skills, memory, instructions); a row with a list opens to it.
-- **Session** lists the session's tasks. Attempts that share a title keep separate
-  entries and refer back to the first title. Click a task or press Enter
-  to open its timeline. Find searches just that task. **All tasks** returns to
-  the list. The page
-  also shows forecast scores and `Export this task`.
+- **Rules** groups stop points, limits, watches and notes. Stop points pause the
+  task. Watches only notify you. **Enter** toggles a saved rule. Use **d** or
+  **Delete** to remove it. **Keep** is selected first, and **Esc** cancels.
+  **Enter** on a watch also opens its removal confirmation. In the app, use
+  **Turn off**, **Turn on** or **Remove** beside the rule. **Task paused here**
+  identifies the rule responsible for a pause. Removing it leaves the task
+  paused until you resume it.
+  Under **Add a stop point**, a **Fence** pauses at the level you choose and
+  every higher level. For example, **File edits** lets ordinary reads proceed
+  and pauses before editing a file or running a build. **Network access**
+  pauses before a recognized network action. These checks leave permission
+  prompts in place. Turn off the current fence before enabling another one.
+  **Actions by scope** expands the task’s counts and marks for each level.
+  To set your own condition, select **Create custom rule**. Use **↑** and **↓**
+  to choose a row and **Enter** to open it. In a field, type the value and press
+  **Enter** to apply it. **Esc** cancels that edit. Choose **Save rule** to
+  activate the rule. For example, choose **Consecutive command failures**, enter
+  `pytest -q`, and keep **Failures** at the default of `2`. A successful run
+  of that command resets the count. Other commands leave it unchanged.
+  Three identical failures in a row automatically stop the task before
+  another pause can occur. **Test failures in a task**
+  counts failures across test runs, including ones separated by successful runs.
+- **Background commands** (**j** in Steps) lists running and completed commands.
+  Select a command to inspect its output or request a stop. In a step's details,
+  **Command output** opens that command directly.
+- **Steps** numbers each prompt in the order you sent it, including instructions
+  sent during a run. Each group shows the steps recorded from that instruction
+  until the next one. The latest prompt starts expanded. Click an earlier prompt
+  to read its steps or the open prompt to fold it. Click **Full prompt** or
+  press **Shift+P** with Steps focused to read the entire selected instruction.
+  Use the arrow keys or Page Up and Page Down to scroll. **Esc** returns to the same step.
+  With Steps focused, press **Shift+T** to list all prompts. Choose one with the
+  arrow keys and **Enter**, or select **Export latest task**. Numbers distinguish
+  repeated prompts. Find searches the expanded prompt. Export covers the entire
+  latest task, including any follow-up instructions.
+
+**Changes** groups the session's edits and Git's staged and unstaged files.
+When one complete Git patch matches the session patch, the Git row is marked
+**Session**. A partially staged file keeps both comparisons. The green and red
+segments show the share of lines added and removed. Press **/** to find a path,
+**Enter** to expand it, **j** or **k** to change files, and **n** or **p** to
+jump between hunks. Removed lines use their old numbers. Other lines use the
+new numbers. Press **r** to refresh.
 
 **F2** shows or hides the panel. On a narrower terminal it opens over the right
 of the conversation. **Ctrl-G** or **F3** opens it and switches keyboard focus
@@ -600,7 +701,9 @@ While the panel is hidden, the status line can show `Ctrl-G timeline`,
 `F2 needs you` or a count of new activity.
 **Up** and **Down** choose a
 row (in the accent; a row listed under a heading also gets `›` at its start),
-**Enter** opens it, **1** to **4** open the pages, **PgUp**/**PgDn** move further, and
+**Enter** opens it, **1**, **2** and **3** open Steps, Timelines and Rules.
+If Timelines is unavailable, **2** reports that it cannot open. **PgUp** and
+**PgDn** move further. Use
 **Esc** goes back one step at a time: the note or list you opened, the row opened in
 place, the page, then the message box. Esc in the panel never stops the task, and an
 Esc within a second of the one that gave the keys back is dropped, so a double Esc
@@ -608,9 +711,9 @@ stops nothing. While the panel has the keys, **h** holds the task at its next st
 lets it go on, **.** lets it take one step and hold again, **p** adds a stop point
 for the chosen step or chapter (a short list of what fits: before that command runs
 again, when it fails twice, before any change to that file or its folder, before the
-next command, …), **w** watches it (a command passes, fails, ends or runs longer than
+next command, …), **t** watches it (a command passes, fails, ends or runs longer than
 usual; a file is read or changes), **m** writes a one-line note to the agent about it
-(Enter sends, Esc drops it), and **v** filters Track; **b** is to put the files back
+(Enter sends, Esc drops it), and **v** filters chapters. **b** is to put the files back
 as they were after the chosen step and for now says it is not available yet. Any
 other key, `y`, `s` and `n` too, goes to the message box, and while a question waits
 the panel takes no key. Every row that ends in `›` is a click target, as are the
@@ -632,11 +735,9 @@ opens, a rule holds the task, the task ends or a watch fires, at most once in 30
 seconds and never while it simply works. `NO_COLOR` changes none of these; plain
 output, pipes, `--json` and one-shot runs write none of them.
 
-What the panel expects of a task (how long a step usually takes, what tends to come
-next, when you are needed) it learns from this folder's saved sessions: the newest
-200 finished tasks, read once in the background when the session's first event
-arrives. A log over 32 MiB, or one that cannot be read, is passed over, and the
-reading stops after 64 MiB or 2 seconds. A deleted session is forgotten.
+Timing estimates use recent saved sessions in this folder. They may be
+unavailable with limited history. Treat estimates as guidance. Check the
+recorded outcome of a step to see what actually happened.
 
 ### Copying text
 
@@ -1106,13 +1207,10 @@ where nothing is asked.
 ### Ask, Auto and Sandbox
 
 **Ask**, the default, asks before every change or command; commands run on this
-computer. **Auto** runs them on this computer too and asks only before
-destructive actions: what cannot be undone, changes outside the folder,
-commands that name protected files, and what reaches other computers. Its one
-real risk: a program the rules do not know, such as what `make` or `npm run`
-starts, runs without a question and can change anything you can change, so use
-Auto where your work is committed or backed up, or use Sandbox. **Sandbox** asks
-nothing and runs
+computer. **Auto** runs commands on this computer and asks about destructive
+or unknown actions, protected files and certain network operations. A build
+or test can run project code with your permissions. Use Auto where your work
+is committed or backed up, or use Sandbox. **Sandbox** asks nothing and runs
 every command inside the OS sandbox, which lets commands change only this folder
 and keeps protected files and `.git` closed; the network is on there. On Linux,
 commands in the sandbox cannot create, rename or delete files in the folder.
@@ -1123,7 +1221,7 @@ or `sandbox`, at every width, and a new session's first-screen line about
 approval and isolation is redrawn after a switch. Each switch prints one line:
 
 ```text
-Auto: runs on this computer without asking, except before what cannot be undone, changes outside this folder or to protected files, and what reaches other computers. A program the rules do not know, such as what `make` or `npm run` starts, can change anything you can.
+Auto: runs on this computer without asking, except before what cannot be undone, changes outside this folder or to protected files, and what reaches other computers. It also asks about unrecognized commands. Builds and tests can run project code with your permissions.
 Sandbox: runs without asking inside the folder's sandbox, with the network on. This includes deleting files in this folder; protected files and .git stay closed.
 Ask: asks before every change or command. Commands run on this computer again, without the sandbox.
 ```
@@ -1131,7 +1229,7 @@ Ask: asks before every change or command. Commands run on this computer again, w
 When this computer cannot provide the sandbox, Sandbox is refused with one
 line, such as `Sandbox is not available: the sandbox failed its self-check
 (...). Still on Ask.`, and the session stays as it was. `/status` names the
-permissions (`permissions: Auto, asks only before destructive actions`) and, on
+permissions (`permissions: Auto, asks about destructive or unknown actions`) and, on
 Sandbox, whether the network is on, that the browser is off
 and that MCP calls run only for `trusted_tools`; its browser line and a refused call
 say what makes the browser usable. What each of them allows on each platform, and
@@ -1186,6 +1284,9 @@ in one line where their job is now, in every client: `/rewind` (`/undo`),
   variable is set, it shows the provider as `provider: PROVIDER at HOST · key from
   VAR`, or `provider: PROVIDER at HOST · saved key for PROVIDER` when the session
   uses a saved key.
+  In the terminal, after the first task, it also lists tasks, model calls and
+  input and output tokens counted since opening this session. Missing usage
+  reports are marked as partial.
   It also shows how many environment variables commands receive and how many
   are withheld, then one line each for what else is set up: the
   [language servers](LSP.md), the [hooks](HOOKS.md), the optional
@@ -1217,7 +1318,7 @@ in one line where their job is now, in every client: `/rewind` (`/undo`),
   [background commands](BACKGROUND_JOBS.md).
 - `/plan` switches to Plan mode, as `/mode plan` does, and takes nothing after
   it. The [task plan](PLANS.md) is drawn in the conversation as it changes, and
-  the desktop app's work panel has a Plan tab. `/artifacts` lists and `/artifacts PATH` previews
+  the checklist opens from Activity in both clients. `/artifacts` lists and `/artifacts PATH` previews
   [local files](ARTIFACTS.md) without sending them to the model.
 - `/resume` opens the list of this folder's other saved sessions that
   `gearfifth --resume` shows, and opens the one chosen in place of this one;
@@ -1294,8 +1395,10 @@ The app starts `gearfifth-server` as a private child process and uses the
 refused is decided by that runtime, and a runtime that stops is said in words
 with a way to start it again.
 
-Click **Timelines** in the top bar to see the checkpoints in your project.
-You can also use **View → Timelines** or **F4**. If you open the graph while
+In **Activity**, click **Timelines** to see checkpoints and branches. Choose
+**Checkpoint activity** to see completed steps since a checkpoint’s parent.
+Choose **Steps** to return to the live list. The top bar, **View → Timelines** and
+**F4** also open the graph. If you open the graph while
 writing a message, closing the inspector returns you to your draft and text
 selection. Click **Find** in Checkpoints or press `/` on a graph row. Search
 by title, branch or an exact number such as `#12`. **Enter** and **Shift+Enter**
@@ -1331,15 +1434,39 @@ conversation** opens the same step there. **Note about this step** sends the age
 a correction that names the step, and your draft stays in the message box. A
 background process has **Stop job**. **Find steps** (`/`) matches the same words
 as the terminal's find, and **Last failure** (`!`) opens the step that failed
-last. **Steps** lists what the agent did; **Everything** also lists each model
-request, approval and checkpoint. The list follows the latest step until you
+last. In **Steps**, a one-time approval appears in the corresponding action’s
+details. A refused action also keeps the decision in its details.
+Pending requests and session-wide approvals keep their own rows.
+**Everything** and search include the original approvals, plan
+updates, model requests and checkpoints. The list follows the latest step until you
 scroll up or open one. It then stays where you read, and the button at its end
 says how many steps are new and takes you back. With the list focused, the arrow
 keys, **Home** and **End** move, **h** pauses or resumes, **.** runs one step and
-**m** writes a note. A saved session opens with its record.
+**M** writes a note and **E** switches between Summary and Everything.
+**1**, **2** and **3** open Steps, Timelines and Rules. Steps opens the latest
+prompt by default. Instructions sent during a run have their own numbered rows
+alongside the original prompt. Click a prompt to expand or fold its steps.
+Click **Full prompt** beside the expanded title to read it in a scrollable view.
+**Back to steps** or **Esc** returns to the selected prompt.
+**Export this task** in the Steps filter menu includes the follow-ups in that task.
 
-During a run, **Plan** shows the current task and operation even before the
-agent writes a plan. **Show in conversation** opens the corresponding message
+In **Rules**, choose **Create custom rule**. Select a condition and enter
+the requested values. Use an exact workspace-relative path such as
+`src/main.py` or a command such as `pytest -q`. Selecting a command only
+matches future runs. Saving a rule never runs that command. Where both actions
+are available, choose **Pause the agent** or **Notify me**, then **Save rule**.
+
+Both interfaces keep stop points and usage alerts with the saved session.
+File, command and agent watches last until the live session closes.
+Background command watches use the job’s exit result. A one-time completion
+watch switches off after it fires. Usage alerts fire once per task. For example, **Tool steps** set to `20` with
+**Notify me** reports the threshold without pausing work. Context rules
+require the model’s context window and token usage. Pause rules apply at
+the next matching point in the main task and leave approval requests in place.
+
+When the agent creates a plan, click the progress bar in **Activity** to open
+the checklist. Click the **Plan** heading or press **Esc** to return to the
+steps. During a run the checklist also shows the current task and operation. **Show in conversation** opens the corresponding message
 or running step. When the agent needs approval, **Review request** takes you
 to the original question.
 In a long plan, the line above the list names the step in progress, or the
@@ -1352,16 +1479,22 @@ menu, puts the file, the line number and the line into your message where the
 cursor is. **Add a changed line to draft**, above the diff, lists the changed
 lines to choose from.
 
-**Jobs** lists the folder's background commands, the running ones first, and
+From **Steps**, choose **Background commands** from the **Summary** or
+**Everything** menu. The list shows running commands first and
 stays current while the agent works. A row opens to the whole command and its
 output, error output first when it failed; **Next part** reads on in a long one.
 **Stop** ends a running command, after you confirm it in the row.
+
+Click the token count by the message box for context and usage details.
+You can also open **Context and usage** from the command palette.
 
 Drag the panel's edge to set its width. With the edge focused (Shift+Tab from
 the tabs), the left and right arrow keys move it, **Home** and **End** choose
 the narrowest and the widest, and **0** or a double click goes back to the usual
 width. In a narrow window the panel opens over the conversation with its tab
-focused, and **Esc** closes it.
+focused, and **Esc** closes it. In the session sidebar, **Esc** clears search or
+returns focus to the message box. Press **Esc** from the message box to stop a
+running task.
 
 The backend uses the selected installed Python in isolated mode (`-I`), so a
 project package named `gearfifth` or a `PYTHONPATH` value cannot replace the app.
@@ -1408,8 +1541,8 @@ foreground.
   session is always listed and selected; while its task runs, a small turning
   gear marks its row, and an amber dot while a question waits. A session opens
   with a click or Enter; its menu (⋯) opens a copy or copies its ID, export or
-  delete command. The work panel shows the agent's activity, the plan, file
-  changes, timelines, background commands and usage. In **Changes**, a diff gives each line its old and its new line
+  delete command. The work panel has two tabs, **Activity** and **Changes**.
+  **Steps**, **Timelines** and **Rules** all open within **Activity**. In **Changes**, a diff gives each line its old and its new line
   number, says the unchanged lines between changes in words (`39 unchanged
   lines`), and marks a new file New and a deleted one Deleted. In a git repository, Changes has two groups:
   **This session** (the files Gear Fifth changed) and **Working tree** (what git
@@ -1594,18 +1727,5 @@ instead.
 
 ## Checks
 
-Transport tests cover malformed messages, bounded input and child cleanup. The
-extension's Node tests run with `node --test editors/vscode/test/*.test.js`.
-
-`scripts/check_webview.py` loads the actual webview assets with a fixture VS Code
-host API to check Tab, send, streaming, approvals, slash routing, HTML in model
-text shown as plain text, history-gated input, restored drafts, Work views and a 360-pixel
-layout. This fixture is distinct from a real extension host.
-`scripts/check_extension_host.py` starts a real VS Code extension host; a full
-startup in a real editor host, with the webview reporting ready, has not been
-verified. Run these checks with:
-
-```sh
-uv run --no-project --with playwright python scripts/check_webview.py --output NEW_DIRECTORY
-.venv/bin/python scripts/check_extension_host.py --output NEW_REPORT.json
-```
+See [known limits](KNOWN_LIMITS.md) for current verification coverage and
+[contributing](../CONTRIBUTING.md) for the development checks.

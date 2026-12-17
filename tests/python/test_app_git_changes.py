@@ -5,6 +5,7 @@ read after the app opens, after each task and on Read again."""
 import json
 import subprocess
 
+import pytest
 from app_replay import recording
 from loopback_models import chat_chunks, served_in_thread
 from test_app_controller import App
@@ -127,6 +128,10 @@ def test_a_diff_left_out_of_the_list_is_read_alone_when_selected():
     data = work_data(app.view)
     assert data["selected_path"] == "big.log" and data["diff"]
     assert next(item for item in app.view.work.git.files if item.path == "big.log").omitted is False
+    app.controller.refresh_work()
+    app.loop.run()
+    refreshed = work_data(app.view)
+    assert refreshed["selected_path"] == "big.log" and refreshed["diff"]
 
 
 def test_read_again_reads_the_working_tree_too():
@@ -291,3 +296,214 @@ def test_a_failed_reading_says_so_in_the_group():
     app = finished(App(steps))
     tree = work_data(app.view)["git"]
     assert tree is not None and "git did not answer in time" in tree["failed"]
+
+
+def test_failed_single_diff_read_leaves_the_list_and_a_retry_message():
+    steps = with_tree("long_task", tree_reply(ROWS))
+    # Match the path before the recording's generic git_changes response.
+    steps.insert(
+        0,
+        {
+            "request": {"method": "git_changes", "params": {"path": "big.log"}},
+            "packets": [{"id": "$self", "error": {"code": "git_timeout", "message": "timeout"}}],
+        },
+    )
+    app = finished(App(steps))
+    app.controller.select_change("git:unstaged:big.log")
+    app.loop.run()
+    data = work_data(app.view)
+    assert "Refresh to retry" in data["diff_note"]
+    assert len(data["git"]["files"]) == len(ROWS)
+
+
+def test_second_diff_is_still_read_if_first_diff_fails():
+    rows = [*ROWS, git_row("later.log", "unstaged", "M", omitted=True)]
+    app = finished(App(with_tree("long_task", tree_reply(rows))))
+    app.client.silent = True
+    app.client.steps.clear()
+    app.controller.select_change("git:unstaged:big.log")
+    number = app.client.requests[-1][0]
+    app.controller.select_change("git:unstaged:later.log")
+    assert app.client.sent("git_changes")[-1] == {"path": "big.log"}
+    app.client.receive({"id": number, "error": {"code": "git_timeout", "message": "timeout"}})
+    app.loop.run()
+    assert app.client.sent("git_changes")[-1] == {"path": "later.log"}
+    app.client.receive(
+        {
+            "id": app.client.requests[-1][0],
+            "result": tree_reply([git_row("later.log", "unstaged", "M")]),
+        }
+    )
+    app.loop.run()
+    assert work_data(app.view)["selected_path"] == "later.log"
+    assert work_data(app.view)["diff"]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"error": {"code": "busy", "message": "old error"}},
+        {"result": {"view": "changes", "data": {"files": []}}},
+    ],
+)
+def test_late_changes_read_cannot_hide_background_commands_or_stop_their_spinner(reply):
+    app = App("edit_approved")
+    app.start()
+    app.client.silent = True
+    app.client.steps.clear()
+    app.controller.open_work("changes")
+    read = next(
+        n for n, m, p in reversed(app.client.requests) if m == "inspect" and p["view"] == "changes"
+    )
+    app.controller.open_work("jobs")
+    assert app.view.work.loading
+    app.client.receive({"id": read, **reply})
+    app.loop.run()
+    assert app.view.work.loading and not app.view.work.failed
+
+
+def test_staging_during_a_lazy_diff_read_keeps_the_file_selected_and_updates_counts():
+    alone = ("big.log", git_row("big.log", "staged", "M"))
+    app = finished(App(with_tree("long_task", tree_reply(ROWS), alone=alone)))
+    app.controller.select_change("git:unstaged:big.log")
+    app.loop.run()
+    tree = app.view.work.git
+    assert app.view.work.selected == "git:staged:big.log"
+    assert work_data(app.view)["diff"]
+    assert [row.area for row in tree.files if row.path == "big.log"] == ["staged"]
+    assert tree.total == len(ROWS)
+    assert tree.staged == tree_reply(ROWS)["staged"] + 1
+    assert tree.unstaged == tree_reply(ROWS)["unstaged"] - 1
+
+
+@pytest.mark.parametrize("page", ["plan", "changes"])
+def test_disconnection_ends_the_pending_inspection_in_the_panel(page):
+    app = App("edit_approved")
+    app.start()
+    app.client.silent = True
+    app.client.steps.clear()
+    app.controller.open_work(page)
+    assert app.view.work.loading
+    app.client.stop()
+    app.loop.run()
+    assert not app.view.work.loading and app.view.work.message == "Not connected."
+
+
+def test_disconnection_replaces_the_pending_diff_and_offline_selections_with_a_note():
+    rows = [*ROWS, git_row("other.log", "unstaged", "M", omitted=True)]
+    app = finished(App(with_tree("long_task", tree_reply(rows))))
+    app.client.silent = True
+    app.client.steps.clear()
+    app.controller.select_change("git:unstaged:big.log")
+    assert work_data(app.view)["diff_note"] == "Reading this diff…"
+    app.client.stop()
+    app.loop.run()
+    assert "Could not read" in work_data(app.view)["diff_note"]
+    app.controller.select_change("git:unstaged:other.log")
+    assert "Could not read" in work_data(app.view)["diff_note"]
+    app.controller.select_change("git:staged:parser.py")
+    assert work_data(app.view)["diff"]
+
+
+@pytest.mark.parametrize("page", ["plan", "changes", "jobs"])
+def test_a_panel_request_that_cannot_be_sent_reports_a_retryable_failure(page, monkeypatch):
+    app = App("edit_approved")
+    app.start()
+
+    def broken(method, params=None):
+        raise OSError("transport unavailable")
+
+    monkeypatch.setattr(app.client, "request", broken)
+    app.controller.open_work(page)
+    assert not app.view.work.loading
+    assert app.view.work.failed
+
+
+def test_a_failed_plan_read_gives_changes_priority_over_background_inspections():
+    app = finished(App(with_tree("long_task", tree_reply(ROWS))))
+    app.client.silent = True
+    app.client.steps.clear()
+    app.controller.open_work("plan")
+    number = app.client.requests[-1][0]
+    app.controller._peek("git")
+    app.controller.open_work("changes")
+    app.client.receive({"id": number, "error": {"code": "busy", "message": "Old read"}})
+    app.loop.run()
+    assert app.client.requests[-1][1:] == ("inspect", {"view": "changes"})
+    assert app.view.work.loading and not app.view.work.failed
+
+
+def test_busy_git_retries_with_backoff_then_allows_manual_refresh():
+    app = finished(App(with_tree("long_task", tree_reply(ROWS))))
+    app.client.silent = True
+    app.client.steps.clear()
+    app.controller._peek("git")
+
+    def busy():
+        number, method, params = app.client.requests[-1]
+        assert method == "git_changes" and not params
+        app.client.receive(
+            {"id": number, "error": {"code": "busy", "message": "Inspection in progress"}}
+        )
+        app.loop.run()
+
+    count = len(app.client.sent("git_changes"))
+    busy()
+    assert len(app.client.sent("git_changes")) == count
+    app.loop.advance(1)
+    assert len(app.client.sent("git_changes")) == count + 1
+    for retry, delay in enumerate((1, 2), 2):
+        busy()
+        app.loop.advance(delay)
+        assert len(app.client.sent("git_changes")) == count + retry
+    busy()
+    app.loop.advance(60)
+    assert len(app.client.sent("git_changes")) == count + 3
+    assert "Inspection in progress" in app.view.work.git.failed
+    app.controller._peek("git")
+    app.client.receive({"id": app.client.requests[-1][0], "result": tree_reply(ROWS)})
+    app.loop.run()
+    assert not app.view.work.git.failed
+
+
+def test_unsent_working_tree_request_explains_the_failure(monkeypatch):
+    app = App("edit_approved")
+    app.start()
+
+    def broken(method, params=None):
+        raise RuntimeError("transport unavailable")
+
+    monkeypatch.setattr(app.client, "request", broken)
+    app.controller._peek("git")
+    assert "could not read" in app.view.work.git.failed
+
+
+def test_new_git_read_supersedes_scheduled_retry():
+    app = finished(App(with_tree("long_task", tree_reply(ROWS))))
+    app.client.silent = True
+    app.client.steps.clear()
+    app.controller._peek("git")
+    app.client.receive({"id": app.client.requests[-1][0], "error": {"code": "busy"}})
+    app.loop.run()
+    app.controller._peek("git")
+    number = app.client.requests[-1][0]
+    app.client.receive({"id": number, "result": tree_reply(ROWS)})
+    app.loop.run()
+    app.loop.advance(60)
+    assert app.client.requests[-1][0] == number
+
+
+def test_git_diff_requests_the_exact_path_even_when_displayed_with_escapes():
+    path = "a\tb.txt"
+    other = r"a\tb.txt"
+    rows = [git_row(name, "unstaged", "M", omitted=True) for name in (path, other)]
+    alone = (path, git_row(path, "unstaged", "M"))
+    app = finished(App(with_tree("long_task", tree_reply(rows), alone=alone)))
+    first, second = app.view.work.git.files
+    assert first.key != second.key and first.path != second.path
+    assert "\t" not in first.path
+    app.controller.select_change(first.key)
+    app.loop.run()
+    assert {"path": path} in app.client.sent("git_changes")
+    first, second = app.view.work.git.files
+    assert first.diff and not first.omitted and second.omitted

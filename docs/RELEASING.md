@@ -103,7 +103,7 @@ index such as PyPI:
 
 - The install command becomes `uv tool install gearfifth`, and
   `uv tool upgrade gearfifth` takes the newest release instead of the newest
-  commit of `main`. Change the command in `README.md` (Status and Install),
+  commit of `main`. Change the command in `README.md` (Install),
   `scripts/install.sh` (its help and last lines, and
   `tests/python/test_install_script.py`), `docs/LINUX_WINDOWS.md`,
   `docs/FRONTENDS.md` (the SOCKS proxy line) and the bug report template.
