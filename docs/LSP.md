@@ -102,12 +102,3 @@ operation, and 1,024 incoming messages. Initialization options are limited to
 to 32 levels. Timeout and cancellation stop the server process group; ordinary
 completion attempts the protocol shutdown sequence first. Cleanup is bounded
 and stderr is discarded so server errors cannot dump credentials into Gear Fifth.
-
-## Verification
-
-Run `python -m pytest tests/python/test_lsp.py`. The tests exercise actual framed
-subprocesses, policy approval, source changes, private environment selection,
-UTF-16 conversion, pull/push diagnostics, unsafe reference filtering, rejected
-server edits/commands, bounded malformed streams, and process cleanup. A whole
-scripted-agent task checks approval and replay of the query result. This is
-functional evidence; it makes no model-quality or token-saving claim.

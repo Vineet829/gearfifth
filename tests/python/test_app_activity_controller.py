@@ -65,6 +65,7 @@ def intent(action, **fields):
         ("resume", {"task_seq": 2}),
         ("resume", {"task_seq": 2, "hold_seq": 9}),
         ("note", {"task_seq": 2, "about": "0:22, Edited a.py +1", "text": "Keep the name"}),
+        ("note", {"task_seq": 2, "about": "a", "text": "b", "note_id": 1}),
         ("stop_job", {"job": JOB, "call": "call-1"}),
         ("output", {"result": 4}),
         ("output", {"result": 4, "next": True}),
@@ -86,6 +87,8 @@ def test_the_page_may_ask_for_exactly_these_actions(action, fields):
         ("note", {"task_seq": 2, "about": "a", "text": "  \n"}),
         ("note", {"task_seq": 2, "about": "a" * 401, "text": "b"}),
         ("note", {"task_seq": 2, "about": "a", "text": "b" * 4001}),
+        ("note", {"task_seq": 2, "about": "a", "text": "b", "note_id": True}),
+        ("note", {"task_seq": 2, "about": "a", "text": "b", "note_id": 0}),
         ("stop_job", {"job": "job-1", "call": "call-1"}),
         ("stop_job", {"job": JOB, "call": ""}),
         ("output", {"result": 2**53}),
@@ -119,7 +122,7 @@ def test_the_record_begins_with_the_session_and_is_followed_only_while_its_tab_i
     assert asked(app)[2:] == [{"open": False}]
     app.controller.open_work("activity")
     app.controller.close_work()
-    app.controller.open_work("usage")
+    app.controller.open_work("plan")
     assert asked(app)[3:] == [{"open": True}, {"open": False}]
 
 
@@ -260,6 +263,10 @@ def test_a_saved_result_is_read_in_pages_after_the_inspection_that_runs():
     assert shown["result"] == 35 and shown["more"] and "\x1b" not in shown["text"]
     assert submit({"action": "output", "session": session, "result": 35, "next": True})
     assert details()[-1] == {"view": "details", "event_seq": 35, "offset": 9}
+    receive(app, {"id": last(app, "inspect"), "error": {"code": "busy", "message": "Busy"}})
+    assert app.told[-1]["output"] == {**shown, "note": "Busy"}
+    assert submit({"action": "output", "session": session, "result": 35, "next": True})
+    assert details()[-1] == {"view": "details", "event_seq": 35, "offset": 9}
     page = {"view": "details", "data": {"text": "two", "next_offset": None}}
     receive(app, {"id": last(app, "inspect"), "result": page})
     assert app.told[-1]["output"]["text"].endswith("two")
@@ -341,3 +348,28 @@ def test_an_output_that_cannot_be_asked_for_gets_a_reply():
     app.told.clear()
     assert not activity.submit({**read, "session": "other"})
     assert app.told == [unread]
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"error": {"code": "busy", "message": "Old read failed"}},
+        {"result": {"ok": False, "words": "Old read failed"}},
+        {"result": {"ok": True, "page": "rules", "data": {"options": ["old"]}}},
+    ],
+)
+def test_switching_activity_sections_ignores_a_late_read(response):
+    app = active()
+    first(app)
+    fields = {"action": "section", "session": app.controller.session_id}
+    assert app.controller.activity.submit({**fields, "page": "rules"})
+    old = last(app, "control")
+    for removed in ("agent", "session", "track"):
+        assert not app.controller.activity.submit({**fields, "page": removed})
+    assert app.controller.activity.submit({**fields, "page": "chapters"})
+    current = last(app, "control")
+    app.told.clear()
+    result = {"ok": True, "page": "chapters", "data": {"chapters": []}}
+    receive(app, {"id": current, "result": result})
+    receive(app, {"id": old, **response})
+    assert app.told == [{"section": result}]

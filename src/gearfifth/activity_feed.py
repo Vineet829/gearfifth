@@ -19,6 +19,7 @@ from .activity import ActivityModel
 from .activity_timeline import _dict, _word
 from .presentation import sanitize
 from .providers.common import redact_records
+from .work_panel import in_steps
 
 ROWS = 400  # a packet's rows, at most
 PACKET_BYTES = 512 * 1024
@@ -258,10 +259,16 @@ class ActivityFeed:
         if whole and not first:
             packet["reset"] = True
         told = {
-            "task": self._task(view, timeline),
+            "task": self._task(view.task, timeline),
             "now": {**self._now, **facts} if latest else None,
             "earlier": len(self.model.earlier),
         }
+        if not latest:
+            # Keep the collapsed live prompt current while an earlier record is open.
+            told["latest"] = self._task(None, self.timelines[-1])
+        # Watch notices can expire while the rest of the snapshot is idle.
+        if latest and (notice := self.model._told(now_ms)):
+            told["now"]["told"] = words(notice)
         changed = [key for key in told if whole or told[key] != view.told[key]]
         view.told = told
         for key in changed:
@@ -312,15 +319,18 @@ class ActivityFeed:
     def _convert(self, step) -> dict:
         tool, target = (step.operation.name, step.operation.subject) if step.operation else ("", "")
         command = ""
-        if step.kind == "run" and tool in COMMANDS:
+        if step.job_id:
+            # Job phases have no request sequence. A newer proposal may reuse
+            # the call ID, so only the original receipt identifies the command.
+            command = self._launched(step)
+        elif step.kind == "run" and tool in COMMANDS:
             saved = (self._commands.get(phase.seq) for phase in step.phases)
             command = next(filter(None, saved), "") or (
                 self._proposed.get(step.step_ids[0], "") if step.step_ids else ""
             )
-            if step.job_id and not command:
-                command = self._launched(step)
         row = {
             "key": shown(step.key),
+            "in_steps": in_steps(step),
             "at": step.at_ms,
             "kind": step.kind,
             "text": shown(step.text),
@@ -348,28 +358,46 @@ class ActivityFeed:
 
     def _launched(self, job) -> str:
         """A background process runs the command of the call that launched it."""
+        if job.job_launch_seq is None:
+            return ""
         for step in self._rows_of.rows.values() if self._rows_of else ():
             if step.result_seq == job.job_launch_seq and step.job_id is None:
                 found = (self._commands.get(phase.seq) for phase in step.phases)
                 return next(filter(None, found), "")
         return ""
 
-    def _task(self, view: View, timeline) -> dict | None:
+    def _task(self, number: int | None, timeline) -> dict | None:
         if timeline is None:
             return None
-        if view.task is None:
+        if number is None:
             title, ended = self.model.task.title, self.model.task.ended
         else:
-            row = self.model.earlier[view.task]
+            row = self.model.earlier[number]
             title, ended = row.title, timeline.started + row.duration_ms
         return {
-            "number": len(self.timelines) - 1 if view.task is None else view.task,
+            "number": len(self.timelines) - 1 if number is None else number,
             "seq": timeline.task_seq,
             "title": shown(title),
             "started_ms": timeline.started,
             "ended_ms": ended,
             "steps": timeline.tool_calls,
+            **self._prompt_fields(timeline.followups()),
         }
+
+    @staticmethod
+    def _prompt_fields(followups):
+        if not followups:
+            return {}
+        # The full record and the latest prompt can share a bounded packet.
+        previews = []
+        room = EARLIER_BYTES // 2
+        for index, title in reversed(followups):
+            item = [index, shown(title)]
+            room -= encoded_bytes(item) + 1
+            if room < 0:
+                break
+            previews.append(item)
+        return {"followups": previews[::-1]}
 
     def _earlier(self) -> list[dict]:
         found, room = [], EARLIER_BYTES
@@ -384,6 +412,7 @@ class ActivityFeed:
                 "files": row.files,
                 "added": row.added,
                 "removed": row.removed,
+                **self._prompt_fields(row.followups),
             }
             room -= encoded_bytes(item) + 1
             if room < 0:

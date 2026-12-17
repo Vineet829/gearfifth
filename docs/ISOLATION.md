@@ -10,7 +10,7 @@ Gear Fifth separates permission to perform an action from the mechanism that con
 | Linux bubblewrap, read-only | Reads of admitted existing project files; private scratch writes | On, unless `[isolation]` turns it off | Sandbox |
 | Linux bubblewrap, workspace | As above, plus in-place changes to admitted existing files; no new, renamed or removed project paths | On, unless `[isolation]` turns it off | Sandbox |
 
-There are three permissions. **Ask** (the default) asks before every change or command, and commands run on this computer. **Auto** runs commands on this computer too and asks only before destructive actions. **Sandbox** asks nothing and runs every command inside the OS sandbox. See [Ask, Auto and Sandbox](#ask-auto-and-sandbox).
+There are three permissions. **Ask** (the default) asks before every change or command, and commands run on this computer. **Auto** runs commands on this computer too and asks about destructive or unknown actions. **Sandbox** asks nothing and runs every command inside the OS sandbox. See [Ask, Auto and Sandbox](#ask-auto-and-sandbox).
 
 Each platform has one OS backend: Seatbelt on macOS and bubblewrap on Linux. Any other backend, or OS isolation with full filesystem access, is refused. Native Windows is not supported; see [Linux and Windows](LINUX_WINDOWS.md). No backend failure silently switches to Host.
 
@@ -71,32 +71,39 @@ Some workspace files are run later by your other tools, outside Gear Fifth's app
 | a file that a command setting of that configuration names by a path, such as `core.fsmonitor = scripts/monitor.sh` or an alias `!scripts/deploy.sh` | Git, as that command |
 | `.gitattributes`, the file that `core.attributesFile` names and `~/.config/git/attributes`, when the change selects a `filter`, `diff` or `merge` driver for more files; `.gitmodules`, when the new text has an `update = !command` or an `ext::` URL | Git, through the drivers and commands they select |
 
-A Git directory is recognised by what it holds (`HEAD`, `objects` and `refs`), whatever its name; a file named `config` in a worktree kept inside a bare repository is an ordinary file. Git's configuration is read as Git reads it (continued lines, quotes, escapes) within Git's include depth of 10, at most 64 files and 256 KiB for one change (an include repeated adds nothing); a configuration that does not fit makes every change in that repository a question.
-
-Places match at any folder depth and in any letter case, also when Gear Fifth starts inside one of them or below it, for example in `.husky`, in `.devcontainer/rust` or in `.vscode`: the workspace's own folders count, by the names they resolve to, so a workspace reached through a symbolic link counts by its real folders. A change is judged by the file that will run, whatever name the write uses: a file that a symbolic link leads to, directly or through a chain of links or a linked folder, counts as the place where the link sits, when the link is a place itself or lies inside a place folder. This holds for links in the places of every folder from the root down to the file (such as `.husky/pre-commit -> ../scripts/check.sh`, `.vscode/tasks.json -> ../shared/tasks.json` or a linked `.vscode` folder) and in the hooks folders of its repository (`.git/hooks -> ../scripts/git-hooks`, or one linked hook). It is judged when each change is prepared, so a link that a command made earlier in the same task counts. Places are looked up by name, so the size of the folders above a file does not matter; Gear Fifth lists only place and hooks folders, at most 4,096 entries for one change, and a change that would need more is asked. `package.json` is judged from the change itself: other edits, such as a new dependency or a `test` script, stay as quiet as before. Lock files, `pnpm-workspace.yaml` and the `.yarn/cache` folder are not on the list. A change that cannot be read as JSON but names one of those scripts, quoted or not and also when written with escapes such as `post\u0069nstall`, a `package.json` nested too deeply to read, or a file that changed since the action was prepared, counts as a script change. Commands are judged by the words they name, not by what they do: a program that writes such a file without naming it runs under Auto without a question, and on Sandbox a command in the sandbox can still write these files.
+These checks apply even when you start Gear Fifth inside a configuration
+folder. Review changes that can run code later, including Git settings,
+hooks, package scripts and editor configuration. Commands can create or
+change such files indirectly without triggering a prompt. Sandbox can
+still permit these changes within its allowed locations.
 
 On Linux, the command view permits writes only to existing admitted regular files; new command output belongs in `TMPDIR`, and Gear Fifth's checked file tools can still create files. See [Linux isolation](LINUX_WINDOWS.md#linux-filesystem-contract) for the details.
 
 ## Ask, Auto and Sandbox
 
+[Command rules](CLASSIFIER.md#command-rules) can require a fresh approval,
+block a command or grant an exact command under default Ask. The
+`--deny-unapproved` option refuses actions that would need a prompt.
+
 **Ask** is the default. Gear Fifth asks before every change or command, and commands run on this computer; the question offers `Yes` (`y`), `Yes, for this session` (`s`: the same action until exit) and `No` (`n`), so an identical action is not asked twice. `approval = "always"` in your configuration drops `s` and asks every time.
 
-**Auto** runs commands on this computer, as Ask does, and asks only before destructive actions: what the fixed rules single out (see [destructive-action checks](CLASSIFIER.md)). Turn it on with `--auto` at the start, or with Shift-Tab or `/auto` in a session. It asks before:
+**Auto** runs commands on this computer, as Ask does, and asks about actions flagged by the fixed rules (see [destructive-action checks](CLASSIFIER.md)). Turn it on with `--auto` at the start, or with Shift-Tab or `/auto` in a session. It asks before:
 
+- an unrecognized program, even with `--help` or `--version`. Each run requires a fresh approval;
 - an action that cannot be undone: deleting or overwriting files that `/undo` cannot put back, discarding uncommitted work, rewriting Git history and the like;
 - a change to files outside the folder, including installing software and changing settings outside it, such as `npm install -g`, `git config --global` or signing in with `gh auth login` or `docker login`;
 - a command that names a protected file: keys, credentials, `.env` files, shell histories, Gear Fifth's own files such as the session log, Git's hooks and configuration (`.git/hooks`, `.git/config`), and files that other tools run later (see [Files that run later](#files-that-run-later)), also when it only reads them; and a command that installs Git hooks (`pre-commit install`, `husky`), sets a Git setting that runs a program (`core.hooksPath`, an alias that starts with `!`) or an install script of `package.json`;
 - what reaches other computers: pushing, publishing, deploying, cloud and remote changes, and sending data with a request that writes, such as `curl -X POST`, `nc` or `mail`;
 - each MCP call, unless you allowed that tool (see [when MCP tools can be used](MCP.md#when-mcp-tools-can-be-used)).
 
-Everything else runs without a question: builds, tests, installs into the folder, file edits, reading web pages. Its one real risk: a program the rules do not know, such as what `make` or `npm run` starts, runs without a question and can change anything you can change, inside the folder and outside it. Use Auto where your work is committed or backed up, or use Sandbox. The workspace saves that let `/undo` put files back are taken before risky commands, as on Ask.
+Ordinary builds, tests, installs into the folder, file edits and web reads can run without a question. A recognized command such as `make` or `npm run` can start project code that has access to files inside and outside the folder. Use Auto where your work is committed or backed up, or use Sandbox. The workspace saves that let `/undo` put files back are taken before risky commands, as on Ask.
 
 **Sandbox** runs everything without a question, with every command inside the OS sandbox. Turn it on with `--sandbox` at the start, or with `/sandbox` in a session. Commands can change files only in the folder, their own temporary folder and the sandbox's cache; protected files and folders stay hidden or closed, and `.git` stays closed, so Git does not run. On Linux, commands can change existing files in the folder in place, but cannot create, rename or delete them; such a command says so in one line, and Ask or Auto runs it on this computer. The network is on, so a command can download and upload; `network = false` in `[isolation]` turns it off. What the sandbox cannot hold is refused instead of asked, with the line `Sandbox asks nothing, so this was not done. Switch to Ask or Auto (Shift-Tab, /ask or /auto) to be asked first.`: an MCP call (unless `trusted_tools` allows that tool), a change by the file tools to a file that another tool runs later, and stopping a background job that runs outside the sandbox. The browser and extension tools are off. Strict mode has nothing to ask twice there; `/strict` says so.
 
 Shift-Tab switches between Ask and Auto, and from Sandbox back to Ask; Sandbox is turned on only by name. The status line under the message box shows `ask`, `auto` or `sandbox`, and each switch prints one line that says what it allows, for example:
 
 ```text
-Auto: runs on this computer without asking, except before what cannot be undone, changes outside this folder or to protected files, and what reaches other computers. A program the rules do not know, such as what `make` or `npm run` starts, can change anything you can.
+Auto: runs on this computer without asking, except before what cannot be undone, changes outside this folder or to protected files, and what reaches other computers. It also asks about unrecognized commands. Builds and tests can run project code with your permissions.
 Sandbox: runs without asking inside the workspace sandbox, with the network on. This includes deleting files in this folder; protected files and .git stay closed. Only MCP tools in trusted_tools run, and the browser is off.
 Ask: asks before every change or command. Commands run on this computer again, without the sandbox.
 ```
@@ -111,7 +118,7 @@ Forking a session takes the switch in force when the forked task ended, held to 
 
 The desktop app, the VS Code panel and ACP editors offer Ask, Auto and Sandbox, each with one line that says what it does; the app shows Auto, the one that asks least on this computer, in its warning colour. A session that opens on Auto or on Sandbox, new or resumed, shows its line before its first task. `/ask`, `/auto` and `/sandbox` answer there with their line too.
 
-What the saved session can and cannot change: the journal decides the approval and isolation a resumed session starts with, within the limits above. The built-in default is not a limit: with no `approval` written in your configuration, a session whose journal says it was last on Auto resumes on Auto and prints the Auto line. This is deliberate, so that Auto survives a resume. The journal cannot take a session out of the OS isolation that your configuration selects, turn the network on in a sandbox whose network your configuration turns off, or skip the self-check. The journal is your own file in `~/.gearfifth`: file tools refuse it in every position, the sandbox denies it to commands, and under Auto a command that names it is asked; a program the rules do not know can still change it under Auto. To hold every resumed session to Ask, write `approval = "remember"` or `approval = "always"` in your user configuration; a session that ran in the sandbox still resumes on Sandbox.
+What the saved session can and cannot change: the journal decides the approval and isolation a resumed session starts with, within the limits above. The built-in default is not a limit: with no `approval` written in your configuration, a session whose journal says it was last on Auto resumes on Auto and prints the Auto line. This is deliberate, so that Auto survives a resume. The journal cannot take a session out of the OS isolation that your configuration selects, turn the network on in a sandbox whose network your configuration turns off, or skip the self-check. The journal is your own file in `~/.gearfifth`: file tools refuse it in every position, the sandbox denies it to commands, and under Auto a command that names it is asked; code run by a build or test can still change it under Auto. To hold every resumed session to Ask, write `approval = "remember"` or `approval = "always"` in your user configuration; a session that ran in the sandbox still resumes on Sandbox.
 
 A switch applies to the commands prepared after it, including hooks and language servers. Running [background jobs](BACKGROUND_JOBS.md) keep the isolation they started with until they end, and answers given with `s` are forgotten. With the network off in the sandbox, `web_fetch` is not offered. The browser is refused in the OS sandbox, also when the model reaches the browser's server (`[browser] server`) through the `mcp` tool; a refused browser call and the browser's line in `/status` say in one line that Shift-Tab, `/ask` or `/auto` makes it usable. No switch happens while a task runs or a question is open; the status line says so for a few seconds instead.
 
@@ -119,7 +126,8 @@ Only you can switch: the model, tool results, hooks and project files cannot. Ea
 
 ## macOS profile
 
-The executor invokes `/usr/bin/sandbox-exec` by absolute path, using a deny-by-default profile. It passes workspace, scratch and toolchain roots as profile parameters, so path text can never become part of the profile's code. Startup probes the exact profile before reporting the session as isolated. Every child inherits the profile.
+The macOS sandbox requires the system sandbox service. If Gear Fifth
+cannot start it, the command fails.
 
 Readable paths include the workspace, a private temporary directory, standard system binaries and libraries, Apple developer tools, `/Library/Frameworks` (where python.org installs Python), Go's own installer at `/usr/local/go`, Homebrew and MacPorts programs and libraries, Homebrew's OpenSSL configuration, Nix's store, and the [toolchain folders](#toolchains). `/private/etc/hosts` is readable so `localhost` resolves. There is no blanket read grant for the home directory, global temporary directories, the rest of `/private/etc`, or `/System/Volumes/Data`. Metadata queries are allowed more broadly so programs can inspect paths. `TMPDIR` and the cache variables are set before the command is fingerprinted and approved; the executor refuses a command missing that preparation. When the command starts, `TMPDIR` names a new folder of its own next to that scratch folder, in the session's sandbox folder, and its profile opens only that folder, so an approved action stays the same action each time it runs.
 
@@ -221,21 +229,11 @@ Search loads `.ignore`, `.gitignore` and in-workspace `.git/info/exclude` throug
 
 Hash checks detect stale edits; they are not a lock against a separate program continuously changing the same file. A file already deliberately hard-linked into an allowed read root is part of that root's readable data. The harness cannot identify arbitrary secrets from their contents. Treat repository contents returned to a provider as data shared with that provider.
 
-Commands run in dedicated Unix process groups. Timeouts, cancellation, and dropped foreground callers terminate the group and reap the command, including ordinary background children. Explicit [background jobs](BACKGROUND_JOBS.md) have a separate supervisor, the same approved timeout and exact sandbox wrapper, and temporary-directory leases that survive client exit. Cancellation targets the supervisor's job marker. A job whose supervisor was stopped is still found by what the supervisor recorded, and stopping it signals only processes proven to be the job's (see [background jobs](BACKGROUND_JOBS.md)). Deliberately escaped process groups and machine crashes remain outside the cleanup guarantee, and so does a command or hook running when Gear Fifth itself is killed outright (SIGKILL): it keeps running without its time limit, and a resume reports its outcome as unknown; in the Linux sandbox, bubblewrap ends it with Gear Fifth. Seatbelt restrictions continue to apply to descendants even if they detach.
+Cancelling or timing out a foreground command normally stops its child
+processes. Detached processes and machine crashes can leave the outcome
+unknown. If Gear Fifth is killed outright, a command or hook can continue
+without its timeout. In the Linux sandbox the command ends with Gear Fifth.
+On macOS, sandbox restrictions still apply to detached descendants.
 
-## Verification
-
-On macOS, `tests/python/test_execution.py` runs real Seatbelt commands: workspace-write and read-only scope, writes outside the workspace, protected names, shell histories and credential stores, Homebrew OpenSSL configuration reads, and `localhost` resolution with the network off. `tests/python/test_core_approval.py` switches a session between Ask, Auto and Sandbox with real isolation, including background jobs that started before a switch, and checks that a failed self-check changes nothing; `scripts/ui_cli.py` does the same with real keys. `scripts/features_cli.py` checks through the CLI that Sandbox uses the platform's backend (Seatbelt or bubblewrap) and that resume keeps it. `tests/python/test_approval_modes.py` checks what Auto asks about on this computer, and that Sandbox asks nothing and refuses what its sandbox cannot hold. On Linux, `tests/python/test_linux_isolation.py` checks bubblewrap. The gate runs these Linux checks when the system has bubblewrap 0.12.0 or newer and allows unprivileged user namespaces, and skips them with the reason otherwise. `scripts/check_linux_isolation.py` runs them in a container where they must run; see [Linux isolation](LINUX_WINDOWS.md#checks).
-
-`tests/python/test_sandbox.py` runs real toolchains under Seatbelt in small
-offline projects: a venv on a Python that uv installed, `uv run`, venvs on the
-Homebrew, system and python.org Pythons, `node`, `npm test` and `npx` of a local
-tool, `cargo build` and `cargo test` offline, `go build`, `go test` and `go vet`
-with a module from the module cache, `make` with the C compiler and common shell
-tools; each is skipped when its toolchain is not installed. It also tries, from
-inside the sandbox, to read made-up secrets at the places where real ones live,
-also inside the toolchain folders that open, to write outside the workspace and
-the cache, to change a toolchain's files, to link or copy a protected file into
-the cache and to reach the network.
-
-Gear Fifth maintains its own small Seatbelt profile; the tests above check its syntax and its behaviour on the platform.
+[Background jobs](BACKGROUND_JOBS.md) can continue after the client exits.
+Check their status and request a stop separately.

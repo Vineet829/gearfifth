@@ -485,3 +485,66 @@ def test_saved_origins_use_the_receipt_occurrence_and_task_boundary():
     assert records[3]["origin_unknown"] and records[3]["tool"] == "list"
     assert records[4]["origin_unknown"] and "workflow" not in records[4]
     assert records[5]["workflow"] == {"kind": "tdd", "call_id": "cycle", "step": "tdd"}
+
+
+def test_failed_step_excerpt_uses_redacted_tail_without_exposing_the_full_log(monkeypatch):
+    from gearfifth.providers import common
+
+    secret = "fixture-hidden-value-for-excerpt"
+    monkeypatch.setattr(common, "_hidden", (secret,))
+    raw = (
+        "earlier output\n" * 1800
+        + "stderr:\n\x1b[31mAssertionError\x1b[0m\n"
+        + f"expected 42, got 41 {secret}\n\n  tests/test_total.py:38\nexit 1\n"
+        + "[saved output id=123; capture incomplete]"
+    )
+    session = saved_session(count=1, text=raw, truncated=True)
+    event = session.events[0]["kind"]
+    event["call"]["name"] = "shell"
+    event["result"].update(status="failed", exit_code=1)
+    page = inspect_details(session, event_seq=1)
+    assert page["failure_excerpt"] == (
+        "AssertionError\nexpected 42, got 41 <redacted>\n  tests/test_total.py:38"
+    )
+    assert secret not in str(page)
+    assert "failure_excerpt" not in str(inspect_details(session))
+    assert "failure_excerpt" not in inspect_details(
+        session, event_seq=1, offset=page["next_offset"]
+    )
+    assert event["result"]["output"] == raw
+
+
+def test_excerpt_is_bounded_and_uses_only_saved_failed_output():
+    session = saved_session(count=1, text="ok")
+    result = session.events[0]["kind"]["result"]
+    assert "failure_excerpt" not in inspect_details(session, event_seq=1)
+    result.update(exit_code=1, output="a" * 10000 + "\x00")
+    text = inspect_details(session, event_seq=1)["failure_excerpt"]
+    assert len(text) == 120 and text.endswith("…")
+    result.update(status="failed", error={"code": "cancelled"})
+    assert "failure_excerpt" not in inspect_details(session, event_seq=1)
+    result.update(output="", error={"code": "io", "message": "private error"})
+    assert "failure_excerpt" not in inspect_details(session, event_seq=1)
+
+
+def test_pytest_banner_stays_in_saved_output_without_displacing_the_assertion():
+    output = (
+        "test_total.py:2: in test_total\n    assert 41 == 42\nE   assert 41 == 42\n"
+        "================== short test summary info ==================\n"
+        "FAILED test_total.py::test_total - assert 41 == 42\n1 failed in 0.01s\nexit 1"
+    )
+    session = saved_session(count=1, text=output)
+    session.events[0]["kind"]["call"]["name"] = "shell"
+    session.events[0]["kind"]["result"].update(status="failed", exit_code=1)
+    page = inspect_details(session, event_seq=1)
+    assert page["text"] == output
+    assert page["failure_excerpt"].splitlines() == [
+        "E   assert 41 == 42",
+        "FAILED test_total.py::test_total - assert 41 == 42",
+        "1 failed in 0.01s",
+    ]
+    session.events[0]["kind"]["result"]["test_counts"] = {"passed": 0, "failed": 1, "skipped": 0}
+    page = inspect_details(session, event_seq=1)
+    assert page["text"] == output
+    assert "1 failed in 0.01s" not in page["failure_excerpt"]
+    assert "E   assert 41 == 42" in page["failure_excerpt"]

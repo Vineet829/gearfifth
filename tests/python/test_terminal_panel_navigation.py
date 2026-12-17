@@ -15,6 +15,7 @@ from test_terminal_panel_screen import (
     PANEL,
     SLOW_DRIVER,
     click,
+    panel_text,
     started,
     wheel,
 )
@@ -29,7 +30,7 @@ HOME, END, PGDN = "\x1b[H", "\x1b[F", "\x1b[6~"
 def timeline_range(client):
     for row in client.screen():
         part = row[-PANEL:]
-        if "Timeline" in part:
+        if "Find" in part:
             match = re.search(r"(\d+)–(\d+) of (\d+)", part)
             if match:
                 return tuple(map(int, match.groups()))
@@ -55,8 +56,13 @@ def test_browsing_history_and_clicking_back_into_a_draft(tmp_path):
         client.until_condition(lambda: timeline_range(client)[0] < last_view[0])
         client.send("X")
         client.until("build › draftX")
-        y, row = next((n, row) for n, row in enumerate(client.screen()) if "End latest" in row)
-        click(client, row.index("End latest"), y)
+        y, row = next(
+            (n, row)
+            for n, row in enumerate(client.screen())
+            if "Find" in row and "latest" in row.lower()
+        )
+        assert "Summary" in row
+        click(client, row.lower().index("latest"), y)
         client.until_condition(lambda: timeline_range(client) == last_view)
         assert "Esc back" not in displayed(client)
 
@@ -68,7 +74,7 @@ def test_browsing_history_and_clicking_back_into_a_draft(tmp_path):
         client.until_condition(lambda: timeline_range(client)[0] > 1)
         client.send(END)
         client.until_condition(lambda: timeline_range(client) == last_view)
-        assert "End latest" not in displayed(client)
+        assert "latest" not in panel_text(client, columns).lower()
 
         click(client, columns - 4, message_box(client.screen()).message)
         client.send("2")
@@ -239,7 +245,7 @@ def test_focus_shortcut_and_panel_click_leave_an_approval_waiting(tmp_path):
         box_open(client, question)
         client.send(CTRL_G + "\x1c")  # Activity and Timelines shortcuts.
         rows = client.screen()
-        tabs = next(i for i, row in enumerate(rows) if "1 Track" in row[-PANEL:])
+        tabs = next(i for i, row in enumerate(rows) if "Steps  Timelines  Rules" in row[-PANEL:])
         click(client, columns - PANEL + 3, tabs)
         # Each report gets a round trip through the real key processor.
         box_open(client, question)

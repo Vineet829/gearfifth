@@ -18,7 +18,7 @@ _FIELDS = {
     "start": (("checkpoint", "task"), ()),
     "run": (("branch", "task"), ()),
     "open": (("branch",), ()),
-    "steps": (("checkpoint",), ()),
+    "steps": (("checkpoint",), ("grouped",)),
     "compare": (("before", "after"), ("path",)),
     "control": (("branch", "command", "task_seq", "instance"), ()),
     "review": (("branch",), ()),
@@ -75,6 +75,8 @@ def valid_timeline_fields(fields, *, native=False):
         if key == "request_id" and not (
             isinstance(value, str) and 0 < len(value) <= 256 and value.isprintable()
         ):
+            return False
+        if key == "grouped" and type(value) is not bool:
             return False
         if key == "label" and not valid_checkpoint_label(value):
             return False
@@ -569,7 +571,7 @@ class DesktopTimelines:
     def detail(self, request, result):
         action, fields = request.action, request.fields
         if action == "steps" and result.get("node") == fields["checkpoint"]:
-            self.update(steps=result)
+            self.update(steps={**result, "grouped": True} if fields.get("grouped") else result)
         elif action == "compare" and all(
             result.get(k) == fields.get(k) for k in ("before", "after", "path")
         ):

@@ -1,4 +1,4 @@
-// The Jobs tab: the folder's background commands. A row stays the same element while the
+// Background commands opened from Activity. A row stays the same element while the
 // list is read again, so an opened row, its focus, its selection and the place stay.
 
 const WORDS = { stderr: "Standard error", stdout: "Standard output" };
@@ -92,6 +92,7 @@ export class JobsPanel {
     this.timer = null;
     this.body = null;
     this.rows.clear();
+    this.lastOpened = "";
     this.asking = "";
   }
 
@@ -105,7 +106,8 @@ export class JobsPanel {
       this.body = body;
       body.dataset.shows = shows;
       body.replaceChildren();
-      if (shows === "failed") this.page.failed(body, work);
+      if (shows === "list") body.appendChild(el("div", "work-title", "Background commands"));
+      else if (shows === "failed") this.page.failed(body, work);
       else if (shows === "loading") for (let i = 0; i < 5; i++) body.appendChild(el("div", "skeleton" + (i % 2 ? " short" : "")));
       else if (shows === "empty") stateBox(body, "command", "No background commands", "Commands the model starts in the background appear here with their state.");
       this.list = body.appendChild(el("div", "jobs"));
@@ -116,7 +118,7 @@ export class JobsPanel {
       work.jobs_unreadable ? `${this.page.plural(work.jobs_unreadable, "record")} could not be read.` : ""];
     say(this.note, notes.filter(Boolean).join(" "));
     this.note.hidden = !this.note.textContent;
-    if (focus && !body.contains(document.activeElement)) document.getElementById("work-tab-jobs")?.focus({ preventScroll: true });
+    if (focus && !body.contains(document.activeElement)) document.getElementById("work-tab-activity")?.focus({ preventScroll: true });
   }
 
   arrange(work) {
@@ -141,6 +143,8 @@ export class JobsPanel {
       this.draw(this.rows.get(job.id), job, work.job_output);
     }
     this.place(jobs.map((job) => this.rows.get(job.id).node), pinned);
+    if (opened && opened !== this.lastOpened) this.rows.get(opened)?.head.scrollIntoView({block: "nearest"});
+    this.lastOpened = opened;
     if (held && focused.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
     if (anchor?.isConnected) {
       const moved = anchor.getBoundingClientRect().top - top;

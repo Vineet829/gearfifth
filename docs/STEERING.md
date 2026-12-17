@@ -57,8 +57,3 @@ history, Markdown/JSONL export and optional session recall include corrections.
 Each correction allows 8 KiB of UTF-8 text; a task accepts at most 16 corrections
 and 64 KiB combined. The original deadline and request allowance remain in force.
 With no corrections, the feature adds no prompt, schema, or model requests.
-
-Offline tests cover the real terminal loop, paste and stop ownership, approvals,
-stale tools, recovery, rewind, limits, the JSON control route, and desktop/editor
-draft handling. These checks demonstrate delivery and enforcement, not native
-model quality or token savings.

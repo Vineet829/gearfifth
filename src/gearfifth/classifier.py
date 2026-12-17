@@ -3,14 +3,12 @@
 The classifier reads a tool call the model proposes, before approval:
 
 - ``safe``: it only reads.
-- ``change``: it creates or edits inside the workspace and loses nothing that
-  Gear Fifth cannot put back. Edits by the file tools are restored by
-  ``/undo``; commands that only add (new files and folders, builds, installs
-  into the workspace) discard nothing.
+- ``change``: a recognized operation that may make changes, including a
+  build or test. The rules do not inspect the project code it runs.
 - ``destructive``: Gear Fifth cannot undo it. It can lose data or state that
   Gear Fifth cannot put back, or it changes something outside the workspace.
-- ``unknown``: the rules cannot see which commands will run, or where a file
-  is written.
+- ``unknown``: the rules do not recognize a program, cannot see which
+  commands will run, or cannot tell where a file is written.
 
 The rules are deterministic code: no model call and no network. File-system
 access is limited to resolving paths (inside the workspace or not) and asking
@@ -130,6 +128,7 @@ E_SCHEDULE = "changes scheduled jobs"
 E_EXTERNAL = "calls an external tool that deletes or removes things"
 
 U_VARIABLE = "runs a command whose name is only known when it runs"
+U_PROGRAM = "runs a program the rules do not recognize"
 U_EVAL = "runs command text that is only known when it runs"
 U_SCRIPT = "runs a shell script the rules cannot read"
 U_STDIN = "runs commands that arrive from another program"
@@ -151,6 +150,7 @@ def classify(
     *,
     temp_dirs: Iterable[str] = TEMP_DIRS,
     restorable: Callable[[str], bool] | None = None,
+    inspect_command: Callable[[list[str], list[str]], None] | None = None,
 ) -> Verdict:
     """Label one proposed tool call. Never raises.
 
@@ -159,9 +159,12 @@ def classify(
     ``restorable`` says whether /undo can put back a real path (or a glob
     pattern of real paths) as it is now; deleting or replacing only such paths is
     then ``change`` instead of ``destructive``. Without it nothing is restorable.
+    An optional observer receives parsed command words and separate path operands
+    during the same walk, including nested commands and redirections.
     """
     try:
         judge = _Judge(workspace, temp_dirs, restorable)
+        judge.inspect_command = inspect_command
         return _verdict(judge.tool(tool, arguments))
     except Exception:  # A rule that fails must not break the approval path.
         return _verdict(_V(UNKNOWN, U_ACTION, ""))
@@ -181,6 +184,29 @@ def classify_command(
     return classify("shell", arguments, workspace, temp_dirs=temp_dirs)
 
 
+def literal_command(entry: str) -> bool:
+    """The shared rule syntax excludes shell expansion, assignments and operators."""
+    return isinstance(entry, str) and bool(
+        re.fullmatch(r"[a-zA-Z0-9_./+@:-]+(?: [a-zA-Z0-9_./+@:=,-]+)*", entry)
+    )
+
+
+def command_restriction(command, workspace, cwd, restrictions):
+    """Check parsed command prefixes independently of the most severe risk label.
+
+    A pipeline may contain both a more destructive operation and a denied
+    command. Preserve the denial in either order. Grants never use this path.
+    """
+    judge = _Judge(workspace, TEMP_DIRS)
+    judge.restrictions = restrictions
+    try:
+        judge.command(command, cwd)
+    except Exception:
+        # A failed scan must not drop a configured restriction.
+        judge.restrict(None, ())
+    return judge.restriction
+
+
 def _verdict(v: _V) -> Verdict:
     part = v.part.strip()
     if len(part) > 200:
@@ -190,8 +216,17 @@ def _verdict(v: _V) -> Verdict:
 
 
 def _worse(current: _V | None, other: _V | None) -> _V | None:
-    """The more severe verdict; on a tie the earlier one, so the first part decides."""
+    """Keep the first worst verdict, except when only the script can be remembered."""
     if current is None:
+        return other
+    # A script can be approved for its exact contents. That approval must
+    # never cover a different, uncheckable operation in the same command.
+    if (
+        current.effect == U_SCRIPT
+        and other is not None
+        and other.label == UNKNOWN
+        and other.effect != U_SCRIPT
+    ):
         return other
     if other is None or _RANK[other.label] <= _RANK[current.label]:
         return current
@@ -1051,6 +1086,9 @@ class _Judge:
         self.home = os.path.expanduser("~")
         self.depth = 0
         self.restorable = restorable
+        self.restrictions = ()
+        self.restriction = None
+        self.inspect_command = None
         # The folders whose files a placeholder ({} of find -exec or xargs) stands for.
         self.listed: list | None = None
 
@@ -1182,6 +1220,8 @@ class _Judge:
             script = _parse(text, self.depth)
             return self.node(script, state, stdin) or _V(SAFE, S_NOTHING, text)
         except (_Unreadable, RecursionError):
+            if self.restrictions:
+                self.restrict(None, ())
             return _V(UNKNOWN, U_PARSE, text)
         finally:
             self.depth -= 1
@@ -1227,6 +1267,8 @@ class _Judge:
             for script in word.scripts():
                 v = _worse(v, self.node(script, state.copy()))
             values.extend(self.expand([word], state))
+        if self.inspect_command and values:
+            self.inspect_command([], [word.text for word in values])
         if node.name is None:
             return _worse(v, self.node(node.body, state))
         if node.words is not None and values and len(values) <= 8 and all(w.static for w in values):
@@ -1250,6 +1292,8 @@ class _Judge:
     def simple(self, node: _Simple, state: _State, stdin=None) -> _V | None:
         part = node.text
         v = None
+        if self.inspect_command and (node.assigns or node.others):
+            self.inspect_command([], [word.text for word in (*node.assigns, *node.others)])
         for word in (*node.assigns, *node.words, *node.others):
             for script in word.scripts():
                 v = _worse(v, self.node(script, state.copy()))
@@ -1264,6 +1308,8 @@ class _Judge:
                     for script in _Parser("", 0, self.depth)._scan(redirect.body):
                         v = _worse(v, self.node(script, state.copy()))
                 except _Unreadable:
+                    if self.restrictions:
+                        self.restrict(None, ())
                     v = _worse(v, _V(UNKNOWN, U_PARSE, part))
         words = self.expand(node.words, state)
         if not words:
@@ -1280,7 +1326,9 @@ class _Judge:
 
     def promote(self, v: _V, call: _Call) -> _V:
         """A change made from a folder outside the workspace is a change outside it."""
-        if v.label != CHANGE:
+        # Unrecognized executables still carry the stronger outside-workspace
+        # warning and require strict confirmation when run from another folder.
+        if v.label != CHANGE and v.effect != U_PROGRAM:
             return v
         state = call.state
         if state.remote:
@@ -1508,6 +1556,12 @@ class _Judge:
         return v
 
     def redirect(self, redirect: _Redirect, state: _State, part: str) -> _V:
+        if (
+            self.inspect_command
+            and redirect.target is not None
+            and redirect.op not in ("<<", "<<-", "<<<")
+        ):
+            self.inspect_command([], [self._substitute(redirect.target, state).text])
         if redirect.target is None or redirect.op in ("<", "<<", "<<-", "<<<"):
             return _V(SAFE, S_READ, part)
         append = redirect.op in (">>", "&>>", "<>")
@@ -1515,11 +1569,34 @@ class _Judge:
 
     # Commands
 
+    def restrict(self, name, args):
+        """Literal word prefixes. An unresolved word may match but can never grant."""
+        if self.restriction == "deny":
+            return
+        for effect, prefix in self.restrictions:
+            if name is not None:
+                program = prefix[0]
+                actual = name if "/" in program else os.path.basename(name)
+                if actual.casefold() != program.casefold():
+                    continue
+                if len(args) < len(prefix) - 1 or any(
+                    word.static and not word.glob and word.value != wanted
+                    for word, wanted in zip(args, prefix[1:])
+                ):
+                    continue
+            self.restriction = effect
+            # Deny rules are sorted before ask rules.
+            return
+
     def run(self, words: list[_Word], call: _Call) -> _V:
         if not words:
             return call.safe()
+        if self.inspect_command:
+            self.inspect_command([word.text for word in words], [])
         head = words[0]
         name = head.value
+        if self.restrictions:
+            self.restrict(None if head.glob else name, words[1:])
         if name is None:
             if self._word_downloads(head):
                 return call.destroy(E_DOWNLOAD_RUN)
@@ -1538,15 +1615,16 @@ class _Judge:
             elif base.endswith(_SHELL_SCRIPTS):
                 return call.unknown(U_SCRIPT)
             else:
-                return call.change(C_PROGRAM)
-        if len(args) == 1 and args[0].value in ("--version", "--help"):
-            return call.safe()
+                return call.unknown(U_PROGRAM)
         key = _normal(name)
         if key in call.state.functions:
             return call.safe("runs a function defined in this command")
         rule = _RULES.get(key)
         if rule is None:
-            return call.change(C_PROGRAM)
+            return call.unknown(U_PROGRAM)
+        # Only recognized programs get the conventional help/version shortcut.
+        if len(args) == 1 and args[0].value in ("--version", "--help"):
+            return call.safe()
         call.name = key
         return rule(self, call, args)
 
@@ -1896,6 +1974,11 @@ def _reads(j, c, args):
 
 def _tool(j, c, args):
     return c.change(C_TOOL)
+
+
+@_rule("deno")
+def _deno(j, c, args):
+    return c.change(C_TOOL) if args and args[0].value == "test" else c.unknown(U_PROGRAM)
 
 
 _READERS = """
@@ -2387,9 +2470,13 @@ def _zip(j, c, args):
 @_rule("rsync")
 def _rsync(j, c, args):
     o = _opts(args, "efBTM@", _RSYNC_VALUES)
-    if any(flag.startswith(("--del", "--remove-s")) for flag in o.flags):
+    preview = o.has("-n", "--dry-run") and not o.has("--no-dry-run", "--no-n")
+    deletes = any(
+        flag.startswith(("--del", "--remove-s")) and flag != "--delay-updates" for flag in o.flags
+    )
+    if deletes and not (preview and o.flags <= _RSYNC_PREVIEW_FLAGS):
         return c.destroy(E_DELETE)
-    if o.has("-n", "--dry-run", "--list-only") or len(o.pos) < 2:
+    if preview or o.has("--list-only") or len(o.pos) < 2:
         return c.safe()
     dest = o.pos[-1]
     if dest.static and re.match(r"^[^/]*:|rsync://", dest.value):
@@ -2397,6 +2484,14 @@ def _rsync(j, c, args):
     return j.write(dest, c.state, c.text, overwrite=False)
 
 
+# Only waive a deletion warning for straightforward previews. Additional options
+# can write logs or batches, or launch a custom program even in a dry run.
+_RSYNC_PREVIEW_FLAGS = frozenset(
+    "--dry-run --delete --delete-before --delete-during --delete-after --delete-delay "
+    "--delete-excluded --archive --recursive --verbose --compress --itemize-changes "
+    "--exclude --include --progress --stats --human-readable --checksum --delay-updates "
+    "-n -a -v -z -r -i -h -c -P -q -t -u -l -p -g -o -D".split()
+)
 _RSYNC_VALUES = frozenset(
     "--rsh --exclude --include --filter --exclude-from --include-from --files-from --chmod "
     "--chown --log-file --partial-dir --temp-dir --backup-dir --suffix --compare-dest "
@@ -2954,6 +3049,23 @@ _GIT_CHANGE = frozenset(
     filter-repo replace update-ref symbolic-ref worktree submodule config lfs archive
     read-tree checkout-index send-email bugreport scalar""".split()
 )
+_GIT_DIFF_OUTPUT = frozenset(
+    "diff log show shortlog whatchanged range-diff diff-tree diff-files diff-index rev-list "
+    "format-patch blame annotate".split()
+)
+
+
+# These short options consume the rest of their word or the following word.
+# In particular, -oenv=test is a push option, not a dry run (-n).
+_GIT_OPTION_VALUES = {
+    "push": ("o", {"--push-option", "--repo", "--receive-pack", "--exec"}),
+    "clean": ("e", {"--exclude"}),
+    "rm": ("", {"--pathspec-from-file"}),
+    "prune": ("", {"--expire"}),
+    "checkout": ("bB", {"--orphan", "--conflict", "--pathspec-from-file"}),
+    "switch": ("cC", {"--orphan", "--conflict"}),
+    "tag": ("mFu", {"--message", "--file", "--local-user"}),
+}
 
 
 def _letters(words) -> set[str]:
@@ -2985,6 +3097,8 @@ def _git(j, c, args):
         break
     if k >= len(args):
         return c.safe()
+    if k and j.restrictions:
+        j.restrict(c.name, args[k:])
     sub = args[k].value
     rest = args[k + 1 :]
     if sub is None:
@@ -2994,9 +3108,13 @@ def _git(j, c, args):
 
 def _git_sub(j, c, sub, rest):
     words = [w.value or "" for w in rest]
-    flags = {w for w in words if w.startswith("-")}
-    letters = _letters(rest)
     dashdash = words.index("--") if "--" in words else len(words)
+    flags = {w for w in words[:dashdash] if w.startswith("-")}
+    letters = _letters(rest[:dashdash])
+    if sub in _GIT_OPTION_VALUES:
+        options = _opts(rest, *_GIT_OPTION_VALUES[sub])
+        flags = options.flags
+        letters = {flag[1:] for flag in flags if len(flag) == 2}
     pos = [w for w in rest[:dashdash] if not (w.value or "x").startswith("-")]
     after = rest[dashdash + 1 :]
     first = (pos[0].value or "") if pos else ""
@@ -3004,10 +3122,49 @@ def _git_sub(j, c, sub, rest):
     def has(*names):
         return any(name in flags or any(f.startswith(name + "=") for f in flags) for name in names)
 
+    def dry_run():
+        return ("n" in letters or has("--dry-run")) and not has("--no-dry-run")
+
     def undone(paths, effect=E_DISCARD, label=C_UNDO_DISCARD):
         """A change to working-tree files only: undoable when /undo holds every path."""
         return c.change(label) if paths and j.undoable(paths, c.state) else c.destroy(effect)
 
+    if words == ["-h"] and sub in {
+        "push",
+        "clean",
+        "rm",
+        "rebase",
+        "reset",
+        "restore",
+        "branch",
+        "stash",
+        "worktree",
+        "checkout",
+        "tag",
+        "prune",
+        "config",
+        "cherry-pick",
+    }:
+        return c.safe()
+    if (
+        sub in _GIT_DIFF_OUTPUT
+        or sub == "stash"
+        and first in ("show", "list")
+        or sub == "reflog"
+        and first not in ("expire", "delete", "drop")
+    ):
+        # Git opens these files itself, sometimes even before failing on
+        # another argument. Check every destination, including repeated flags.
+        outputs = []
+        for i, word in enumerate(rest[:dashdash]):
+            if words[i] == "--output" and i + 1 < len(rest):
+                outputs.append(rest[i + 1])
+            elif words[i].startswith("--output="):
+                outputs.append(_lit(words[i].partition("=")[2]))
+            elif word.value is None and word.text.startswith("--output="):
+                return c.unknown(U_PATH)
+        if outputs:
+            return j.touch(outputs, c, overwrite=True)
     if sub in _GIT_READ:
         return c.safe()
     if sub == "branch":
@@ -3058,7 +3215,7 @@ def _git_sub(j, c, sub, rest):
             return c.destroy(E_DISCARD)
         return c.change(C_VCS)
     if sub == "restore":
-        staged = "S" in letters or has("--staged")
+        staged = ("S" in letters or has("--staged")) and not has("--no-staged")
         worktree = "W" in letters or has("--worktree")
         if staged and not worktree:
             return c.change(C_VCS)
@@ -3077,15 +3234,15 @@ def _git_sub(j, c, sub, rest):
             return c.change(C_VCS)
         return c.destroy(E_HISTORY)
     if sub == "clean":
-        if "n" in letters or has("--dry-run"):
+        if dry_run():
             return c.safe()
         if letters & {"x", "X", "e"} or has("--exclude"):
             return c.destroy(E_UNTRACKED)  # ignored files are not saved; -e takes a value
         return undone(after or pos or [_lit(".")], E_UNTRACKED, C_UNDO_UNTRACKED)
     if sub == "rm":
-        if has("--cached"):
+        if has("--cached") and not has("--no-cached"):
             return c.change(C_VCS)
-        return c.safe() if "n" in letters or has("--dry-run") else c.destroy(E_DELETE)
+        return c.safe() if dry_run() else c.destroy(E_DELETE)
     if sub == "mv":
         return c.destroy(E_OVERWRITE) if "f" in letters or has("--force") else c.change(C_VCS)
     if sub == "stash":
@@ -3109,7 +3266,7 @@ def _git_sub(j, c, sub, rest):
             return c.destroy(E_REFS)
         return c.change(C_VCS)
     if sub == "push":
-        if "n" in letters or has("--dry-run"):
+        if dry_run():
             return c.safe()
         if "d" in letters or has("--delete", "--prune"):
             return c.destroy(E_REFS)
@@ -3132,12 +3289,12 @@ def _git_sub(j, c, sub, rest):
     if sub == "remote":
         return c.change(C_VCS) if pos and first not in ("show", "get-url") else c.safe()
     if sub == "config":
-        return _git_config(j, c, rest, flags, pos)
+        return _git_config(j, c, rest)
     if sub == "gc":
         prune = any(f in ("--prune=now", "--prune=all") for f in flags)
         return c.destroy(E_PRUNE) if prune else c.change(C_VCS)
     if sub == "prune":
-        return c.safe() if "n" in letters or has("--dry-run") else c.destroy(E_PRUNE)
+        return c.safe() if dry_run() else c.destroy(E_PRUNE)
     if sub == "reflog":
         return c.destroy(E_PRUNE) if first in ("expire", "delete", "drop") else c.safe()
     if sub in ("filter-branch", "filter-repo"):
@@ -3203,24 +3360,39 @@ def _git_sub(j, c, sub, rest):
     return c.unknown(U_GIT)
 
 
-def _git_config(j, c, rest, flags, pos):
-    outside = bool(flags & {"--global", "--system"})
-    file = _opts(rest, "f", {"--file"}).value("-f", "--file")
-    if file is not None:
-        outside = j.locate(file, c.state).kind not in ("inside", "temp")
+def _git_config_options(rest):
+    """Support both 'config get key' and the traditional 'config key [value]'."""
+    sub = rest[0].value if rest else None
+    writes = {"set", "unset", "rename-section", "remove-section", "edit"}
+    reads = {"get", "list"}
+    args = rest[1:] if sub in writes or sub in reads else rest
+    options = _opts(
+        args, "f", {"--file", "--blob", "--type", "--default", "--comment", "--value"}, stop=True
+    )
     readers = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l"}
-    readers |= {"--show-origin", "--get-color", "--get-colorbool", "--show-scope"}
+    readers |= {"--get-color", "--get-colorbool"}
     writers = {"--unset", "--unset-all", "--add", "--replace-all", "--rename-section"}
     writers |= {"--remove-section", "-e", "--edit"}
-    first = (pos[0].value or "") if pos else ""
-    if flags & writers or first in ("set", "unset", "rename-section", "remove-section", "edit"):
-        write = True
-    elif flags & readers or first in ("get", "list") or len(pos) <= 1:
-        write = False
-    else:
-        write = True
+    if sub in writes or options.flags & writers:
+        return options, True
+    if sub in reads or options.flags & readers:
+        return options, False
+    return options, len(options.pos) > 1
+
+
+def git_config_writes(arguments: list[str]) -> bool:
+    """Use the same option semantics in the approval check for program settings."""
+    return _git_config_options([_lit(arg) for arg in arguments])[1]
+
+
+def _git_config(j, c, rest):
+    options, write = _git_config_options(rest)
     if not write:
         return c.safe()
+    outside = options.has("--global", "--system")
+    file = options.value("-f", "--file")
+    if file is not None:
+        outside = j.locate(file, c.state).kind not in ("inside", "temp")
     return c.destroy(E_SETTINGS) if outside else c.change(C_VCS)
 
 

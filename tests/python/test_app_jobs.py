@@ -432,8 +432,8 @@ def test_the_tab_has_no_timer_once_it_is_left(tab):
         "window.ticks = 0; const real = clearInterval; window.clearInterval = id => { window.ticks++; real(id); }; 1"
     )
     tab.show(row(1))
-    tab.window.view.set_work(view="usage", job_output={})
-    tab.wait("document.getElementById('work').dataset.view === 'usage'")
+    tab.window.view.set_work(view="activity", job_output={})
+    tab.wait("document.getElementById('work').dataset.view === 'activity'")
     cleared = tab.js("window.ticks")
     assert cleared
     tab.window.view.set_work(view="jobs")

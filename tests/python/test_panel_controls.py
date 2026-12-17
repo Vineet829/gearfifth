@@ -11,6 +11,7 @@ from test_agent_hold import kinds, until, write
 from test_core import answer, setup
 
 from gearfifth.activity import ActivityModel
+from gearfifth.core import Agent
 from gearfifth.panel_controls import PanelControls
 from gearfifth.runtime import Runtime
 
@@ -115,6 +116,56 @@ async def test_rules_are_added_turned_off_and_removed_and_the_runtime_keeps_them
     # The model learns the rules from the events, as the runtime has them.
     assert [rule.id for rule in model.snapshot(model_now(session)).rules] == []
     session.close()
+
+
+async def test_removing_the_fence_does_not_approve_a_waiting_edit(tmp_path):
+    from gearfifth.hold_rules import register
+
+    agent, _, session, workspace, _ = setup(tmp_path, [write("a.txt", "c1"), answer()])
+    register(agent.holds)
+    controls = PanelControls(runtime_for(agent, session))
+    rule = controls.add_rule("fence", "look").value["id"]
+    task = asyncio.create_task(agent.run_task("write a file"))
+    await until(session, "task_held")
+    assert kinds(session, "task_held")[0]["rule"] == rule
+    assert controls.remove_rule(rule).ok
+    await until(session, "hold_rules_changed", 2)
+    assert not (workspace / "a.txt").exists() and not kinds(session, "task_resumed")
+    assert controls.resume().ok
+    assert (await asyncio.wait_for(task, 3))["stop"] == "completed"
+    assert (workspace / "a.txt").exists()
+    session.close()
+
+
+async def test_fence_tracks_the_enabled_rule_and_removal_survives_reopening(tmp_path):
+    agent, provider, session, workspace, _ = setup(tmp_path, [])
+    model = ActivityModel()
+    agent.event_sink = model.feed
+    controls = PanelControls(runtime_for(agent, session))
+    first = controls.add_rule("fence", "look").value["id"]
+    await until(session, "hold_rules_changed", 1)
+    assert model.snapshot(model_now(session)).reach.fence == "look"
+    assert not controls.add_rule("fence", "files").ok
+    assert controls.toggle_rule(first).ok
+    await until(session, "hold_rules_changed", 2)
+    assert not model.snapshot(model_now(session)).reach.fence
+    second = controls.add_rule("fence", "files").value["id"]
+    assert not controls.toggle_rule(first).ok
+    assert controls.remove_rule(second).ok
+    assert controls.remove_rule(first).ok
+    third = controls.add_rule("fence", "outside").value["id"]
+    assert third not in {first, second}
+    assert not controls.remove_rule(first).ok
+    assert controls.remove_rule(third).ok
+    await until(session, "hold_rules_changed", 7)
+    assert not model.snapshot(model_now(session)).rules
+    agent.close()
+    resumed = Agent(
+        agent.config, workspace, provider, agent.tools, session, None, lambda request: True
+    )
+    await resumed.initialize()
+    assert resumed.holds.revision == 7 and not resumed.holds.rules
+    resumed.close()
 
 
 async def test_a_note_reaches_the_agent_as_a_correction_with_its_step_in_front(tmp_path):

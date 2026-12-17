@@ -11,15 +11,25 @@ from __future__ import annotations
 
 import re
 
+from ..work_panel import ACTIVITY_SECTIONS
 from .text import bounded_tail, one_line, shown
 
 _FIELDS = {
+    "section": (("page",), ("key",)),
+    "rule_option": (("option",), ("key",)),
+    "custom_rule": (("condition", "effect"), ("target", "amount", "note_id")),
+    "toggle_rule": (("rule",), ()),
+    "remove_rule": (("rule",), ()),
+    "unwatch": (("rule",), ()),
+    "export_task": (("task_seq",), ()),
+    "history": ((), ("task",)),
     "hold": (("task_seq",), ()),
+    "stop_task": (("task_seq", "confirmed"), ()),
     "step": (("task_seq",), ("hold_seq",)),
     "resume": (("task_seq",), ("hold_seq",)),
-    "note": (("task_seq", "about", "text"), ()),
+    "note": (("task_seq", "about", "text"), ("note_id",)),
     "stop_job": (("job", "call"), ()),
-    "output": (("result",), ("next",)),
+    "output": (("result",), ("next", "preview")),
 }
 # The runtime's words about a hold, which the app calls a pause.
 _PAUSE = {
@@ -44,14 +54,22 @@ def valid_activity_fields(fields) -> bool:
         return False
     if fields["action"] not in _FIELDS:
         return False
+    if fields.get("preview") and fields.get("next"):
+        return False
     required, optional = _FIELDS[fields["action"]]
     required = ("action", "session", *required)
     if set(required) - fields.keys() or fields.keys() - {*required, *optional}:
         return False
     for key, value in fields.items():
-        if key in ("task_seq", "hold_seq", "result"):
+        if key in ("task_seq", "hold_seq", "result", "note_id"):
             valid = type(value) is int and 0 < value < 2**53
-        elif key == "next":
+        elif key in ("option", "task"):
+            valid = type(value) is int and 0 <= value < 2**53
+        elif key == "page":
+            valid = value in ACTIVITY_SECTIONS
+        elif key == "confirmed":
+            valid = value is True
+        elif key in ("next", "preview"):
             valid = type(value) is bool
         elif key == "job":
             valid = _text(value, 16) and bool(re.fullmatch(r"job-[A-Za-z0-9_-]{12}", value))
@@ -72,6 +90,7 @@ class DesktopActivity:
         self._unanswered()
         self.following = False  # what the runtime was last asked to do
         self.asked = None  # that request, until it is answered
+        self.section_request = None
         self.number: int | None = None  # its view: packets of another one are dropped
         self.failed = False  # the last request was refused
         self.output = {}
@@ -95,10 +114,14 @@ class DesktopActivity:
         if self.app.ready and (self.visible != self.following or self.visible and self.failed):
             self._ask(self.visible)
 
-    def _ask(self, follow: bool) -> None:
+    def _ask(self, follow: bool, task=None) -> None:
         self._unanswered()
+        self.section_request = None
         self.following, self.number, self.failed, self.output = follow, None, False, {}
-        identifier = self.app._request("activity", {"open": follow}, purpose="activity")
+        request = {"open": follow}
+        if task is not None:
+            request["task"] = task
+        identifier = self.app._request("activity", request, purpose="activity")
         self.asked = self.app.pending.get(identifier)
         if self.asked is None:
             self._unread(UNREADABLE)
@@ -115,12 +138,33 @@ class DesktopActivity:
             and data.get("view") == self.number
             and data.get("session") == self.app.session_id
         ):
+            if data.get("reset"):
+                self.section_request = None
             self.failed = data.get("failed") is True  # the record stopped
             self.tell(packet=data)
 
+    def _current_section(self, pending) -> bool:
+        # A reply or failure for a previous page must not replace the new page.
+        if pending is not self.section_request:
+            return False
+        self.section_request = None
+        return self.visible
+
     def reply(self, pending, result: dict) -> None:
-        if pending.method == "control":
-            self._said(result.get("ok") is True, result.get("words") or "", pending.command)
+        if pending.method == "control" and pending.command == "section":
+            if not self._current_section(pending):
+                return
+            if result.get("ok"):
+                self.tell(section=result)
+            else:
+                self._said(False, result.get("words") or "", pending.command)
+        elif pending.method == "control":
+            self._said(
+                result.get("ok") is True,
+                result.get("words") or "",
+                pending.command,
+                pending.note_id,
+            )
         elif pending is self.asked:
             self.asked = None
             if self.following and result.get("session") == self.app.session_id:
@@ -132,7 +176,9 @@ class DesktopActivity:
         message = shown(error.get("message") or "The request failed").strip()
         old = error.get("code") == "method_not_found"
         if pending.method == "control":
-            self._said(False, OLD_RUNTIME if old else message, pending.command)
+            if pending.command == "section" and not self._current_section(pending):
+                return
+            self._said(False, OLD_RUNTIME if old else message, pending.command, pending.note_id)
         elif pending is self.asked:
             self.asked = None
             self._unread(OLD_RUNTIME if old else UNREADABLE, "" if old else message)
@@ -144,20 +190,38 @@ class DesktopActivity:
         if not valid_activity_fields(fields):
             return False
         action = fields["action"]
+        # Match replies to drafts locally. The runtime only needs the note itself.
+        note_id = fields.get("note_id")
+        if note_id is not None:
+            fields = fields.copy()
+            del fields["note_id"]
         if fields["session"] != app.session_id or not app.ready or not self.visible:
             if action == "output":
                 self._no_output(fields["result"])
+            elif note_id is not None and fields["session"] == app.session_id:
+                self._said(False, "Gear Fifth could not take the request.", action, note_id)
             return False
-        if action == "output":
-            self._read(fields["result"], fields.get("next", False))
-        elif app._request("control", fields, purpose="activity", command=action) is None:
-            self._said(False, "Gear Fifth could not take the request.", action)
-            return False
+        if action == "history":
+            self._ask(True, fields.get("task"))
+        elif action == "output":
+            self._read(fields["result"], fields.get("next", False), fields.get("preview", False))
+        else:
+            identifier = app._request(
+                "control", fields, purpose="activity", command=action, note_id=note_id
+            )
+            if action == "section":
+                self.section_request = app.pending.get(identifier)
+            if identifier is None:
+                self._said(False, "Gear Fifth could not take the request.", action, note_id)
+                return False
         return True
 
-    def _said(self, ok: bool, words: str, action: str) -> None:
+    def _said(self, ok: bool, words: str, action: str, note_id: int | None = None) -> None:
         words = one_line(_PAUSE.get(words, words))
-        self.tell(said={"ok": ok, "words": words, "action": action})
+        said = {"ok": ok, "words": words, "action": action}
+        if note_id is not None:
+            said["note_id"] = note_id
+        self.tell(said=said)
 
     # ------------------------------------------------------------------ a saved result
 
@@ -169,13 +233,13 @@ class DesktopActivity:
         if self.output.get("wanted") or self.output.get("asked"):
             self._no_output(self.output["result"])
 
-    def _read(self, result: int, following_page: bool) -> None:
-        """Read a saved result into its row, which the conversation no longer holds."""
+    def _read(self, result: int, following_page: bool, preview: bool = False) -> None:
+        """Inspect a saved result by sequence, even if the conversation has moved on."""
         if following_page and self.output.get("result") == result:
             if self.output["next"] is None:
                 return
         else:
-            self.output = {"result": result, "text": "", "next": None}
+            self.output = {"result": result, "text": "", "next": None, "preview": preview}
         self.output["wanted"] = True
         self.read_next()
 
@@ -200,9 +264,28 @@ class DesktopActivity:
             return
         data = result.get("data") if isinstance(result.get("data"), dict) else {}
         output["asked"] = None
+        if output.get("preview"):
+            # Opening a failure sends just the excerpt to the page. Full output
+            # stays behind the explicit output action and its paging controls.
+            record = data.get("record")
+            if isinstance(record, dict) and record.get("event_seq") == output["result"]:
+                excerpt = data.get("failure_excerpt")
+                if isinstance(excerpt, str) and excerpt:
+                    self.tell(
+                        output={
+                            "result": output["result"],
+                            "preview": shown(excerpt),
+                            "truncated": bool(record.get("capture_truncated")),
+                        }
+                    )
+            return
+        if failure:
+            # Keep the text and the offset so the same page can be requested again.
+            self._shown(failure)
+            return
         output["text"] = bounded_tail(output["text"] + shown(data.get("text") or ""))
         output["next"] = data.get("next_offset") if type(data.get("next_offset")) is int else None
-        self._shown(failure)
+        self._shown("")
 
     def _shown(self, note: str) -> None:
         output = self.output

@@ -365,7 +365,7 @@ def test_archived_search_takes_counts_times_and_evidence_from_that_task_only():
         activity,
         height=16,
         view=View(
-            page="session",
+            page="track",
             past=0,
             browsing=True,
             search_query="exit 1",

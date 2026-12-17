@@ -264,7 +264,7 @@ def test_full_screen_f4_opens_the_graph_and_a_parked_branch_with_an_unsent_draft
         def shows(words):
             client.until_condition(lambda: any(words in row for row in client.screen()), timeout=12)
 
-        shows("F4 Timelines")
+        shows("[ Timelines · Ctrl-\\ ]")
         client.send("draft for the branch")
         shows("draft for the branch")
         client.send("\x1bOS")  # F4, directly from the composer
@@ -305,7 +305,7 @@ def test_full_screen_assign_and_review_a_fork_with_keys_and_keep_the_main_draft(
         def shows(words):
             client.until_condition(lambda: any(words in row for row in client.screen()), timeout=15)
 
-        shows("F4 Timelines")
+        shows("[ Timelines · Ctrl-\\ ]")
         client.send("Unsent on Main")
         shows("Unsent on Main")
         client.send("\x1bOS")
@@ -352,7 +352,7 @@ def test_full_screen_assign_runs_the_fork_before_the_foreground_turn_finishes(tm
         def shows(words):
             client.until_condition(lambda: any(words in row for row in client.screen()), timeout=15)
 
-        shows("F4 Timelines")
+        shows("[ Timelines · Ctrl-\\ ]")
         client.send("\x1bOS")
         shows("Starting workspace")
         client.send("f")

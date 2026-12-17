@@ -52,9 +52,9 @@ These are documented limits, not vulnerabilities:
 
 - Commands run on the host by default, after approval. See
   [command isolation](docs/ISOLATION.md).
-- Under Auto, commands run on the host without a question unless the fixed rules
-  single them out. A program the rules do not know, such as what `make` or `npm run` starts, can
-  change or read anything your user account can. See
+- Under Auto, unrecognized programs require approval. Recognized commands such
+  as `make` or `npm run` can run project code on the host without a prompt.
+  That code can change or read anything your user account can. See
   [destructive-action checks](docs/CLASSIFIER.md#limits).
 - On Sandbox the sandbox has the network on, so a command can download,
   and can upload what the sandbox lets it read. `network = false` in

@@ -917,7 +917,7 @@ async def test_a_session_on_auto_says_so_when_it_opens_and_shows_its_approval(tm
             {"name": "ask", "description": "Ask before every change or command"},
             {
                 "name": "auto",
-                "description": "Run on this computer, asking only before destructive actions",
+                "description": "Run locally, asking about destructive or unknown actions",
             },
             {
                 "name": "sandbox",

@@ -63,6 +63,7 @@ FOOTER_KEYS = (
     "Esc back",
     "h go on",
     "Enter send",
+    "Enter apply",
 )
 
 
@@ -97,7 +98,7 @@ def quit_cleanly(client):
     assert client.wait() == 0
 
 
-# Block elements, shades and filled squares: never in the panel (SPEC-2, section 10).
+# Only locally drawn meters can contain pixel blocks.
 BLOCKS = {chr(code) for code in range(0x2580, 0x25A0)} | set("■□▰▱")
 
 
@@ -119,14 +120,18 @@ def test_the_panel_shows_beside_the_conversation_from_120_columns(tmp_path, colu
             assert all(row[columns - PANEL - 1] == "│" for row in above)
             right = "\n".join(part)
             assert (
-                "Fix the value" not in right
+                right.count("Fix the value") == 1
                 and "2 tool calls" in right
                 and "Task completed" in right
             )
-            for name in ("Track ", "Rules ", "Agent ", "Session "):
+            for name in ("Steps ", "Timelines ", "Rules"):
                 assert name in right
             assert part[-1].strip("│ ") == "Scroll steps · Ctrl-G browse · F2 hide"
-            assert not BLOCKS & set(right)
+            assert part[0].strip("│ ").split() == ["Activity", "Changes"]
+            assert part[1].strip("│ ") == "━" * 18 + " " + "─" * 19
+            assert not BLOCKS.intersection(part[0])
+            # The time breakdown has a band of lower pixels, separate from text.
+            assert all(not BLOCKS & set(row) or set(row.strip("│ ")) == {"▄"} for row in part)
             left = "\n".join(row[: columns - PANEL - 1] for row in above)
             assert "● Edited value.txt +1 −1" in " ".join(left.split())
             assert "PANEL_START" in left and "word" not in right
@@ -175,7 +180,7 @@ def test_on_a_narrow_terminal_f2_opens_it_over_the_conversation_and_esc_closes_i
         finished(client)
         client.send(F2)
         client.until_condition(
-            lambda: any("Track " in row for row in panel_part(client.screen(), columns))
+            lambda: any("Steps " in row for row in panel_part(client.screen(), columns))
         )
         rows = client.screen()
         assert len(panel_part(rows, columns)) == len(conversation_rows(rows)) - 1
@@ -245,10 +250,8 @@ def test_f3_and_the_digits_open_the_pages_and_enter_goes_to_a_step(tmp_path):
         client.send(F3)
         client.until_condition(lambda: "Esc back" in panel_text(client, columns))
         for digit, heading in (
-            ("2", "Rules "),
-            ("3", "Agent "),
-            ("4", "Session "),
-            ("1", "Track "),
+            ("3", "Stops and watches"),
+            ("v", "Chapters "),
         ):
             client.send(digit)
             client.until_condition(
@@ -277,7 +280,9 @@ def test_f3_and_the_digits_open_the_pages_and_enter_goes_to_a_step(tmp_path):
         # Esc goes back a page, then gives the keys back; a typed letter lands in the
         # message box.
         client.send(ESC)
-        client.until_condition(lambda: "1 Track " in panel_text(client, columns))
+        client.until_condition(
+            lambda: "Steps Timelines Rules" in " ".join(panel_text(client, columns).split())
+        )
         pause(client, 1.2)
         client.send(ESC)
         client.until_condition(lambda: "Ctrl-G browse" in panel_text(client, columns))
@@ -301,18 +306,19 @@ def test_a_click_opens_a_page_on_release_and_the_wheel_moves_through_it(tmp_path
         client.until("Tab mode")
         client.send("Write the files\r")
         client.until_condition(lambda: "MANY_DONE" in displayed(client), timeout=20)
-        client.until_condition(lambda: "Session " in panel_text(client, columns))
-        y = row_of(client, columns, "1 Track")
-        x = client.screen()[y].rindex("1 Track") + 2
-        other = client.screen()[y].rindex("2 Rules") + 2
-        # A press on Track and a release on Rules does nothing.
+        client.until_condition(lambda: "Timelines" in panel_text(client, columns))
+        y = row_of(client, columns, "Steps  Timelines  Rules")
+        x = client.screen()[y].rindex("Steps") + 2
+        other = client.screen()[y].rindex("Rules") + 2
+        # A press on Steps and a release on Rules does nothing.
         client.send(f"\x1b[<0;{x + 1};{y + 1}M")
         client.send(f"\x1b[<0;{other + 1};{y + 1}m")
         pause(client, 0.5)
         assert "Esc back" not in panel_text(client, columns)
         click(client, x, y)
         client.until_condition(lambda: "Esc back" in panel_text(client, columns))
-        assert "1 chapter" in panel_text(client, columns)
+        client.send("v")
+        client.until_condition(lambda: "1 chapter" in panel_text(client, columns))
         client.send("v")
         client.until_condition(lambda: "Wrote file_00.txt" in panel_text(client, columns))
         for _ in range(4):
@@ -323,7 +329,9 @@ def test_a_click_opens_a_page_on_release_and_the_wheel_moves_through_it(tmp_path
         y = row_of(client, columns, "Esc back")
         x = columns - PANEL + 2
         click(client, x, y)
-        client.until_condition(lambda: "1 Track " in panel_text(client, columns))
+        client.until_condition(
+            lambda: "Steps Timelines Rules" in " ".join(panel_text(client, columns).split())
+        )
         client.send("\x07")  # Return to the draft before issuing a chat command.
         quit_cleanly(client)
     finally:
@@ -343,6 +351,81 @@ cli.main()
 """
 
 
+def test_fence_can_be_added_disabled_and_removed_in_the_live_panel(tmp_path):
+    columns = 160
+    client = started(tmp_path, columns)
+
+    def see(words):
+        client.until_condition(lambda: words in panel_text(client, columns), timeout=6)
+
+    try:
+        finished(client)
+        client.send(F3)
+        see("Esc back")
+        client.send("3")
+        see("Add a stop point")
+        client.send("p")
+        see("Fence · pause")
+        # One file-specific stop for value.txt, then the six general stops.
+        client.send(DOWN * 7)
+        see("› File edits")
+        client.send("\r")
+        see("1 on")
+        client.send("\x1b[A")
+        see("d remove")
+        client.send("\r")
+        see("1 off")
+        client.send("d")
+        see("Remove this rule?")
+        client.send(DOWN)
+        see("› Remove")
+        client.send("\r")
+        see("none set")
+        assert "before file edits" not in panel_text(client, columns).split("Add a stop point")[0]
+        client.send(ESC)
+        see("Esc back")
+        client.send(ESC)
+        see("Ctrl-G browse")
+        quit_cleanly(client)
+    finally:
+        client.close()
+
+
+def test_custom_rule_uses_the_panel_keyboard_and_saves_in_the_running_session(tmp_path):
+    columns = 160
+    client = started(tmp_path, columns)
+
+    def see(words):
+        client.until_condition(lambda: words in panel_text(client, columns), timeout=6)
+
+    try:
+        finished(client)
+        client.send(F3)
+        see("Esc back")
+        client.send("3")
+        see("Create custom rule")
+        client.send(DOWN + "\r")
+        see("File changes")
+        client.send(DOWN + "\r")
+        see("Exact path")
+        client.send("src/w13.py")
+        see("src/w13.py")
+        client.send("\r")
+        see("Pause the agent")
+        client.send(DOWN * 2)
+        see("Enter save")
+        client.send("\r")
+        see("1 on")
+        see("w13.py")
+        client.send(ESC)
+        see("Esc back")
+        client.send(ESC)
+        see("Ctrl-G browse")
+        quit_cleanly(client)
+    finally:
+        client.close()
+
+
 def test_esc_in_the_panel_never_stops_the_task(tmp_path):
     columns = 160
     client = PtyClient(tmp_path, driver=SLOW_DRIVER)
@@ -353,12 +436,14 @@ def test_esc_in_the_panel_never_stops_the_task(tmp_path):
         client.until_condition(lambda: "Command started" in panel_text(client, columns), timeout=10)
         client.send(F3)
         client.until_condition(lambda: "Esc back" in panel_text(client, columns))
-        client.send("2")
+        client.send("3")
         client.until_condition(lambda: "Add a stop point" in panel_text(client, columns))
         # Esc back to the calm view, Esc out of the panel, and a third Esc at once: the
         # one just after leaving is dropped.
         client.send(ESC)
-        client.until_condition(lambda: "1 Track " in panel_text(client, columns))
+        client.until_condition(
+            lambda: "Steps Timelines Rules" in " ".join(panel_text(client, columns).split())
+        )
         client.send(ESC)
         client.until_condition(lambda: "Ctrl-G browse" in panel_text(client, columns))
         client.send(ESC)
@@ -401,12 +486,12 @@ def test_while_a_question_waits_the_panel_takes_no_key(tmp_path):
         box_open(client, "Make this change to value.txt?")
         client.until_condition(lambda: "Approval wait" in panel_text(client, columns))
         plan = next(row for row in panel_part(client.screen(), columns) if "1 of 2 done" in row)
-        assert "━" in plan and "─" in plan
+        assert "▀▀▀▀▀▀▀▀▀ ▀▀▀▀▀▀▀▀▀" in plan
         client.send(F3)
         pause(client, 0.5)
         assert "Esc back" not in panel_text(client, columns)
         assert client.screen()[0][columns - PANEL - 1] == "│"
-        y = row_of(client, columns, "Track ")
+        y = row_of(client, columns, "Steps ")
         click(client, columns - 20, y)
         pause(client, 0.5)
         assert "Esc back" not in panel_text(client, columns)
@@ -416,6 +501,36 @@ def test_while_a_question_waits_the_panel_takes_no_key(tmp_path):
         assert plan in panel_part(client.screen(), columns)  # the declined item is still open
         assert (client.project / "value.txt").read_text() == "broken"
         quit_cleanly(client)
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize("columns, focus", [(160, "Ready"), (90, "empty"), (160, "F3")])
+def test_steps_widens_on_first_focus_before_any_task(tmp_path, columns, focus):
+    client = started(tmp_path, columns)
+    try:
+        if columns < 120:
+            client.send(F2)
+        client.until_condition(lambda: "F3 then w Widen" in displayed(client))
+        if focus == "F3":
+            client.send(F3)
+        else:
+            y = row_of(client, columns, "Ready")
+            x = client.screen()[y].rindex("Ready") if focus == "Ready" else columns - 10
+            click(client, x, y)
+        client.send("w")
+        width = (columns - 1) // 2 if columns >= 120 else columns - 1
+        client.until_condition(
+            lambda: any(
+                row[columns - width - 1] == "┃" and "w Narrow" in row
+                for row in client.screen()
+                if len(row) == columns
+            ),
+        )
+        client.send("w")
+        client.until_condition(lambda: "w Widen" in panel_text(client, columns))
+        client.send(F3 + "what changed?")
+        client.until_condition(lambda: "build › what changed?" in displayed(client))
     finally:
         client.close()
 
@@ -565,7 +680,7 @@ def test_the_panels_colours_and_weight_on_a_dark_and_a_light_terminal(tmp_path, 
         # Only the panel's own hues for this background (the rule, dim, accent, green).
         assert used <= hues, (used, hues)
         assert xterm_hex(PANEL_HUES[light]["accent"][1])[1:] in used
-        # No background, no underline, no reverse; bold only on the title.
+        # No background, no underline, no reverse; bold only on the selected tab, its active view and expanded prompt.
         assert not any(
             back or under or reverse for row in panel for _c, _f, back, _b, under, reverse in row
         )
@@ -573,7 +688,15 @@ def test_the_panels_colours_and_weight_on_a_dark_and_a_light_terminal(tmp_path, 
         heading = next(
             y for y, row in enumerate(panel) if "Activity" in "".join(cell[0] for cell in row)
         )
-        assert bold == {heading}, bold
+        subnav = next(
+            y
+            for y, row in enumerate(panel)
+            if "Steps  Timelines  Rules" in "".join(cell[0] for cell in row)
+        )
+        prompt = next(
+            y for y, row in enumerate(panel) if "Fix the value" in "".join(cell[0] for cell in row)
+        )
+        assert bold == {heading, subnav, prompt}, bold
         quit_cleanly(client)
     finally:
         client.close()
@@ -634,5 +757,150 @@ def test_before_the_first_task_the_panel_knows_the_folder_model_and_permissions(
         assert facts["footer"]["mode"] == "Build"
         assert facts["footer"]["permissions"] == ("Auto" if args else "Ask"), facts
         quit_cleanly(client)
+    finally:
+        client.close()
+
+
+def test_usage_totals_are_in_status_and_leave_activity_alone(tmp_path):
+    client = started(tmp_path, 160, words=10)
+    try:
+        finished(client)
+        client.send("/status\r")
+        client.until_condition(lambda: "Since opening this session" in displayed(client))
+        totals = " ".join(conversation_text(client, 160))
+        assert "Tasks 1" in totals and "Model calls 3" in totals
+        assert "Tokens in" in totals and "Tokens out" in totals
+        assert "Since opening this session" not in panel_text(client, 160)
+        quit_cleanly(client)
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize("columns", [90, 160])
+def test_changes_width_toggle_reflows_open_diff_and_restores_draft(tmp_path, columns):
+    client = started(tmp_path, columns, words=5)
+    try:
+        finished(client)
+        client.send("kept draft" + F3 + "\x1b[C")
+        client.until_condition(
+            lambda: (
+                "w Widen" in displayed(client)
+                and "Enter diff" in panel_text(client, columns)
+                and "value.txt" in panel_text(client, columns)
+            )
+        )
+        client.send("\r")
+        client.until_condition(lambda: "+fixed" in displayed(client))
+        y = row_of(client, columns, "w Widen")
+        click(client, client.screen()[y].index("Widen") + 1, y)
+        width = (columns - 1) // 2 if columns >= 120 else columns - 1
+
+        def at_size(width, label):
+            return any(
+                row[columns - width - 1] == "┃" and label in row
+                for row in client.screen()
+                if len(row) == columns
+            )
+
+        client.until_condition(lambda: at_size(width, "w Narrow"))
+        assert "+fixed" in displayed(client)
+        client.send("w")
+        client.until_condition(lambda: at_size(PANEL, "w Widen"))
+        assert "+fixed" in displayed(client)
+        client.send(F3)
+        client.until_condition(lambda: "build › kept draft" in displayed(client))
+    finally:
+        client.close()
+
+
+def test_arrow_back_from_changes_restores_chapter_and_selected_step(tmp_path):
+    client = started(tmp_path, 160, words=5)
+    try:
+        finished(client)
+        client.send("unsent draft" + F3 + "v\r" + DOWN)
+        client.until_condition(lambda: "Enter details" in displayed(client))
+        selected = next(row for row in client.screen() if "Read value.txt" in row[-PANEL:])
+        client.send("\x1b[C")
+        client.until_condition(lambda: "j/k files" in displayed(client))
+        client.send("\x1b[D")
+        client.until_condition(lambda: "Enter details" in displayed(client))
+        assert "Chapters" in displayed(client) and selected in client.screen()
+        client.send(F3)
+        client.until_condition(lambda: "build › unsent draft" in displayed(client))
+    finally:
+        client.close()
+
+
+def test_greeting_completes_after_switching_and_widening_while_waiting(tmp_path):
+    from test_terminal_interactive import DRIVER
+
+    driver = DRIVER.replace(
+        '        slow = "slow"',
+        '        while not Path("reply").exists():\n            await asyncio.sleep(0.02)\n        slow = "slow"',
+    )
+    client = PtyClient(tmp_path, driver=driver)
+    try:
+        client.resize(160, 36)
+        client.until("Tab mode")
+        client.send("hi\r")
+        client.until_condition(lambda: "Waiting for the model" in displayed(client))
+        client.send(F3 + "\x1b[C")
+        client.until_condition(
+            lambda: "w Widen" in displayed(client) and "j/k files" in displayed(client)
+        )
+        client.send("w")
+        client.until_condition(lambda: "w Narrow" in displayed(client))
+        (client.project / "reply").touch()
+        client.until_condition(
+            lambda: (
+                "NEXT_TASK_COMPLETED" in displayed(client)
+                and "Waiting for the model" not in displayed(client)
+            )
+        )
+        assert "w Narrow" in displayed(client)
+        client.send(F3)
+        client.until_condition(lambda: "plan ›" in displayed(client))
+        quit_cleanly(client)
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize("columns", [90, 160])
+def test_activity_width_controls_work_by_click_and_key_without_losing_draft(tmp_path, columns):
+    client = started(tmp_path, columns, words=5)
+    try:
+        finished(client)
+        client.send("width draft" + F3)
+        width = (columns - 1) // 2 if columns >= 120 else columns - 1
+
+        def check(size, label):
+            client.until_condition(
+                lambda: any(
+                    row[columns - size - 1] == "┃" and label in row
+                    for row in client.screen()
+                    if len(row) == columns
+                )
+            )
+
+        check(PANEL, "w Widen")
+        y = row_of(client, columns, "w Widen")
+        click(client, client.screen()[y].index("Widen") + 1, y)
+        check(width, "w Narrow")
+        client.send("3")
+        check(PANEL, "w Widen")
+        client.send("w")
+        check(width, "w Narrow")
+        client.send("2")
+        client.until_condition(lambda: "Checkpoints" in displayed(client))
+        client.send("w")
+        check(PANEL, "w Widen")
+        client.send("1")
+        check(width, "w Narrow")
+        client.send("w")
+        check(PANEL, "w Widen")
+        client.send("w")
+        check(width, "w Narrow")
+        client.send(F3)
+        client.until_condition(lambda: "build › width draft" in displayed(client))
     finally:
         client.close()

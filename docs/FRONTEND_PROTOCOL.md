@@ -74,9 +74,7 @@ the user; return their explicit choice:
 {"id":3,"method":"approve","params":{"request_id":"approval-...","response":{"decision":"approve","scope":"once"}}}
 ```
 
-Each approval notification also has `display`, made by one function
-(`approval_display` in `src/gearfifth/server.py`) from the same pieces the terminal
-prints for the question (`Presenter.approval`): `display.overview` is the terminal's
+Each approval notification includes `display`. The `display.overview` field contains the
 overview lines (`Tool: … · Effects: …`, `Directory: …` when it is not the workspace,
 the file targets), each with control characters escaped and shortened past 240
 characters as the terminal shortens it; `display.summary` is the exact action with
@@ -220,6 +218,11 @@ responses identify the session. Metadata labels are bounded; truncated labels
 end with an ellipsis. `capture_truncated` describes the original tool capture,
 independently of page boundaries. A subagent's `model_bytes`/`refers_to` describe
 its shortened context; the page always shows the full *recorded* output.
+
+For a failed result the first page can include `failure_excerpt`. It contains
+up to three nonempty lines of redacted, display-safe output, each capped at
+120 characters. It is separate from the paged `text` and does not affect byte
+offsets. Activity clients request it only for an expanded failure.
 
 Next-page and older-record requests keep the last accepted evidence and cursor
 until a replacement arrives. A failed request shows an error alongside that
@@ -403,11 +406,33 @@ packet has `session`, `view`, which grows with each `activity` request, and `cou
 record's length; a frontend drops a packet whose `view` is not its own. The other fields
 come when they changed: `rows`, `[[index, row], …]` in ascending order, where a row
 replaces what was at its index and rows at or past `count` are gone; `task`, `{number,
-seq, title, started_ms, ended_ms, steps}` or null; `earlier`, the tasks before it as
+seq, title, started_ms, ended_ms, steps}` or null; `earlier`, the tasks before the latest as
 `{number, title, duration_ms, steps, outcome, files, added, removed}`, oldest first; and
-`now`, null for an earlier task. `reset: true` means that another task began or another
-session was opened in place: what was held is dropped. A packet holds at most 400 rows
+`now`, null for an earlier task. When viewing an earlier task, `latest` carries the latest
+task in the same format as `task` so its folded heading can stay up to date.
+Each task can also include `followups`, a list of `[row_index, title]` pairs for
+user instructions sent during the run. Each index points to the corresponding
+guidance row in the task's full record. The client can split Steps at those
+indices without changing task identities or control requests. If the list
+exceeds its 64 KiB allowance, it retains the newest previews.
+A `reset: true` packet replaces the record when a new task or session starts. A packet holds at most 400 rows
 and 512 KiB, the newest first; older rows follow, 50 ms apart.
+
+Each row includes `in_steps`, which indicates whether the default Steps list
+shows it. Both frontends group a background launch with its job when both are
+present. Everything and search include the whole record.
+
+For a tool step, `detail` can include the permission source recorded at
+`tool_started`. A missing or unrecognized `permission_source` is left unlabeled.
+The current permission mode does not determine the label for an older step.
+
+On command steps, `detail` can also include the optional `working_directory`
+from `tool_started`. It is relative to the workspace and omitted at the root.
+Completed commands and exited jobs can carry `test_counts` with the integer
+fields `passed`, `failed` and `skipped`. A TDD change check records the test
+process's `test_exit_code` separately because a failing test can confirm a
+successful check. The activity model validates these values before producing
+the three detail lines. Missing counts do not imply zero tests.
 
 A row has `key` (its identity through request, execution, result and replay), `at` (ms
 since the task started), `kind` (`think`, `read`, `edit`, `run` or `you`) and `text`; the
@@ -421,8 +446,10 @@ escaped. `now` has `level`, `headline`, `lines`, `since_ms`, `mark`, `hold`
 (`{state, by, words, next, since_ms, seq}` or null), `holding` (a hold waits for the
 running step), `can_control`, `usual` (`{low_ms, high_ms, runs}` or null), `you`, `eye`,
 `still_open`, `plan` (`{done, total, current}` or null), `time` (`{model, steps, you,
-rest}` in ms or null) and `rules` (`{id, kind, subject, value, words, on}`). `holding` and
-`can_control` are exact in every packet; the rest is made again at once when the level
+rest}` in ms or null), `rules` (`{id, kind, subject, value, words, on}`), and
+`told` while a watch notice is visible. The server sends a replacement `now`
+without `told` when the notice expires. `holding` and `can_control` are exact in
+every packet. The remaining snapshot is made again at once when the level
 can have changed and otherwise no sooner than 20 times what it took. `open: false` ends
 the packets and returns `{session, view}`; the record goes on, so nothing is lost when it
 opens again. A frontend that sends it once after `open` has a record from the session's
@@ -444,6 +471,43 @@ once the task is held. `note` takes `task_seq`, `text` (at
 most 4,000 characters) and optional `about` (at most 400), the step it is about: the
 agent reads it before its next step. `stop_job` takes the `job` and `call` of a background
 process's row and stops it only when this session launched it with that call.
+`stop_task` requires `task_seq` and `confirmed: true` and requests cancellation of that foreground task
+only if it still belongs to the displayed session. The panel asks for confirmation
+and defaults to keeping the task running.
+
+While Activity shows the current task, `control` also accepts `section` with a
+`page` of `chapters`, `rules` or `history`. A successful read returns
+`{ok, page, data}`. The Rules page can include a step `key` to request actions
+for that step. If the step is gone, `data.step_missing` is true and the options
+apply to the whole task. Clear the stored key before using those options.
+`rule_option` takes the zero-based `option` and the step key for a step-specific
+action. The runtime resolves its command or file in the current task and
+refuses writes that name a stale key. The optional `option_groups` labels follow
+the same order as `options`, including the fence presets. Each `rule_meta` entry
+pairs a group and a watch flag with the corresponding row in `rules`.
+For a limit, `rule_meta` also includes `usage` when measured.
+During a pause, `held_rule` identifies the rule that caused it, if any.
+
+The Rules section's `builder` lists supported conditions, field labels, default
+and maximum whole-number thresholds, and available actions. To save one, send
+`custom_rule` with `condition` (a listed key), `effect` (`hold` or `tell`), and
+only the applicable `target` and `amount` strings. Targets are single lines
+of up to 256 characters. Paths are relative to the workspace. Time is entered
+in minutes, context as a percentage. A command is match text. The runtime
+validates the combination before changing any rules.
+For example, `{"action":"custom_rule","session":"…","condition":"consecutive_fails","effect":"hold","target":"pytest -q","amount":"2"}`
+pauses after the second consecutive failure of the named command. The
+optional `hint` explains when the runtime’s automatic stop takes precedence.
+
+`toggle_rule` changes a saved rule’s enabled state. `remove_rule` deletes a
+saved rule and `unwatch` ends a notification watch. All three take a `rule` ID.
+`export_task` takes the current `task_seq`.
+Earlier tasks open through `activity` and are read-only.
+
+For both earlier and current tasks, the `prompt` section takes the `key` of
+the task start or a user instruction in the open record. It returns
+`{ok, page, data: {key, text}}` with the complete display text on demand.
+Keys from other tasks and non-prompt events are rejected.
 
 ## Working tree
 
@@ -627,19 +691,6 @@ in the durable log and are not automatically replayed on resume.
 
 ## Verification
 
-`tests/python/test_runtime_server.py` covers shared construction and cleanup,
-preflight failures, TDD leases, LSP registration, approval/replay refusal,
-cancellation, history/output bounds, local command routing, memory revisions,
-saved workspace/approval/credential scope, malformed frames and a real stdio
-child process. `tests/python/test_server_models.py` covers the model list: states,
-failures, roles and pinned lines, the same list as the terminal's, a runtime that
-starts while the list is open, a switch to a server that is not set up yet, and
-closing; `tests/python/test_server_docs.py` the docs preview, building, stopping
-and sources; `tests/python/test_server_git_changes.py` the working tree (staged,
-unstaged, new, deleted, binary, protected, outside git, a subfolder, the bounds,
-the time bound, a tightened read rule, and that no filter or monitor runs and the
-index is not rewritten); `tests/python/test_server_activity.py` the activity record and
-task control (live, restored and earlier tasks, branches, questions, stale receipts,
-secrets, bounds, faults, closing) and `test_activity_feed.py` its packets. CLI recovery tests exercise the same factory through the terminal.
-These are offline functional checks; they do not establish token savings or
-real-model task quality.
+Check your client against the server version you will run. Test approval,
+cancellation and reconnect behavior in a temporary workspace before using
+it with a real project. See [known limits](KNOWN_LIMITS.md).

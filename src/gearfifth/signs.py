@@ -19,6 +19,24 @@ from .command_lines import is_test_run as is_test_run
 
 # The reach classes, narrowest first: the reach row, the fence and the Rules ladder.
 REACH_CLASSES = ("look", "files", "project", "protected", "outside", "network")
+# A fence holds strictly *above* its stored class. Show the first action
+# that will pause, so choosing "Network access" uses the "outside" boundary.
+FENCE_TRIGGERS = {
+    "look": "file edits",
+    "files": "project files or running code",
+    "project": "protected files or Git history",
+    "protected": "outside or unknown actions",
+    "outside": "network access",
+}
+
+
+def fence_words(subject: str) -> str:
+    if subject in FENCE_TRIGGERS:
+        suffix = "" if subject == "outside" else " or higher"
+        return f"before {FENCE_TRIGGERS[subject]}{suffix}"
+    return f"at your fence: {subject}"
+
+
 # The signs: slipping (≈) and going in circles (↺).
 SIGN_KINDS = ("slipping", "circles")
 # The kinds of a step, as the line draws them.
@@ -76,6 +94,7 @@ class StepFact:
     before: str = ""  # the file's content (a hash) before an edit, "" when not known
     after: str = ""  # the file's content (a hash) after the step, "" when not known
     can_undo: bool | None = None  # an edit with a checkpoint, a command with a save
+    source_seq: int | None = None  # journal event that placed this step in its chapter
 
 
 def told_by(tool: str, command: str) -> Tells | None:

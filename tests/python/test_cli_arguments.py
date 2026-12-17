@@ -29,6 +29,7 @@ def invoke(tmp_path, *arguments):
         (("sessions", "typo"), "Unexpected arguments"),
         (("sessions", "--format", "jsonl"), "only valid with gearfifth export"),
         (("sessions", "--mode", "plan"), "does not apply to sessions"),
+        (("sessions", "--deny-unapproved"), "does not apply to sessions"),
         (("sessions", "--yes"), "--yes requires"),
         (("sessions", "--prune", "-1", "--yes"), "nonnegative"),
         (("sessions", "--delete", "keep", "--prune", "0", "--yes"), "not allowed"),
@@ -729,3 +730,16 @@ def test_an_option_with_a_short_form_and_a_value_names_its_value_once_on_every_p
     formatter = made._get_formatter()
     assert formatter._format_action_invocation(action) == "-r, --resume [SESSION]"
     assert formatter._format_action_invocation(switch) == "-c, --continue"
+
+
+async def test_deny_unapproved_is_an_opt_in_session_setting(tmp_path):
+    from gearfifth.cli import finish_config
+    from gearfifth.cli_arguments import parser
+    from gearfifth.config import default_config
+
+    for flags in ([], ["--deny-unapproved"], ["--continue", "--deny-unapproved"]):
+        args = parser().parse_args(flags)
+        config = default_config()
+        await finish_config(args, config, tmp_path, tmp_path)
+        assert config.get("deny_unapproved", False) == ("--deny-unapproved" in flags)
+        assert config["approval"] == "remember"

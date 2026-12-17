@@ -204,6 +204,35 @@ def play(feed, packets):
         feed.push(**{k: v for k, v in packet.items() if k not in ("session", "view")})
 
 
+def test_edit_links_only_to_its_exact_session_change(windows):
+    from gearfifth.app.view_model import ChangedFile
+
+    window, feed = windows()
+    path = "src/parser/names.py"
+    edit = dict(kind="edit", tool="edit", target=path, text=f"Edited {path}")
+    opened(window, feed, [step(0, **edit), step(1, **edit, mark="failed")])
+    selector = ".act-links [data-act=change]"
+    first = ChangedFile("other/names.py")
+    target = ChangedFile(path, diff=f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-old\n+correct")
+    window.view.set_work(changes=[first], selected=first.key)
+    click(window, ".act-row")
+    assert holds(window, "!!document.querySelector('.act-detail')")
+    assert run_js(window, f"!document.querySelector('{selector}')")
+    window.view.set_work(changes=[first, target])
+    assert wait_for(lambda: text(window, selector) == "View in Changes")
+    click(window, ".act-rows .act-item:nth-child(2) .act-row")
+    assert holds(window, "!!document.querySelector('.act-item:nth-child(2) .act-detail')")
+    assert run_js(window, f"!document.querySelector('{selector}')")
+    click(window, ".act-row")
+    click(window, selector)
+    assert wait_for(lambda: window.view.work.view == "changes")
+    assert window.view.work.selected == target.key
+    assert holds(window, f"document.querySelector('.change-inspector')?.dataset.key === '{path}'")
+    assert holds(window, f"document.activeElement.dataset.key === '{path}'")
+    click(window, "#work-tab-activity")
+    assert holds(window, "!!document.querySelector('.act-rows .act-item.open .act-detail')")
+
+
 # --------------------------------------------------------------------- the frame
 
 
@@ -216,7 +245,7 @@ def play(feed, packets):
         ((2336, 1466), 1.25, 560),
     ],
 )
-def test_six_tabs_fit_one_line_with_two_digit_counts(windows, size, zoom, width):
+def test_two_tabs_fit_one_line_with_two_digit_counts(windows, size, zoom, width):
     from gearfifth.app.view_model import ChangedFile, JobRow
 
     window, feed = windows(size=size, zoom=zoom)
@@ -225,10 +254,11 @@ def test_six_tabs_fit_one_line_with_two_digit_counts(windows, size, zoom, width)
         job_rows=[JobRow(f"job-{i}", "check", "exited") for i in range(88)],
     )
     opened(window, feed)
-    for view in ("activity", "changes", "timelines", "jobs"):
+    for view in ("activity", "changes", "jobs"):
         window.controller.open_work(view)
+        tab = "activity" if view == "jobs" else view
         assert holds(
-            window, f"document.querySelector('.work-head .tab.on')?.dataset.view === '{view}'"
+            window, f"document.querySelector('.work-head .tab.on')?.dataset.view === '{tab}'"
         )
         found = get(
             window,
@@ -243,7 +273,7 @@ def test_six_tabs_fit_one_line_with_two_digit_counts(windows, size, zoom, width)
             " width: Math.round(document.getElementById('work').getBoundingClientRect().width)};",
         )
         assert found == {
-            "labels": ["Activity", "Plan", "Changes88", "Timelines", "Jobs88", "Usage"],
+            "labels": ["Activity", "Changes88"],
             "rows": 1,
             "cut": [],
             "over": False,
@@ -268,8 +298,7 @@ def test_every_view_starts_twelve_points_under_the_header(windows):
         "plan": ".work-title",
         "changes": ".work-title",
         "timelines": ".tl-nav",
-        "jobs": ".job .command",
-        "usage": ".context-card",
+        "jobs": ".work-title",
     }.items():
         if view == "activity":
             opened(window, feed)
@@ -279,7 +308,7 @@ def test_every_view_starts_twelve_points_under_the_header(windows):
         starts[view] = run_js(
             window,
             f"Math.round(document.querySelector('#work {selector}').getBoundingClientRect().top"
-            " - document.querySelector('.work-head').getBoundingClientRect().bottom)",
+            " - (document.querySelector('.act-pages') || document.querySelector('.work-head')).getBoundingClientRect().bottom)",
         )
     assert starts == dict.fromkeys(starts, 12)
     # Read again stands in Changes, where it can be pressed.
@@ -308,29 +337,23 @@ def test_every_view_starts_twelve_points_under_the_header(windows):
 
 
 STEPS = [
-    ("0:00", "Updated plan", "0/5 done"),
     ("0:00", "Searched files", ""),
     ("0:00", "Listed src/orders", ""),
     ("0:01", "Read src/orders/filters.py", ""),
     ("0:01", "Read src/orders/api.py", ""),
     ("0:01", "Read tests/test_filters.py", ""),
     ("0:01", "Read docs/api.md", ""),
-    ("0:01", "Updated plan", "1/5 done"),
     ("0:02", "Edited src/orders/filters.py", "+6"),
-    ("0:03", "Updated plan", "2/5 done"),
     ("0:04", "Edited src/orders/api.py", "+6 −1"),
     ("0:05", "Edited src/orders/api.py", "+4"),
-    ("0:06", "Updated plan", "3/5 done"),
     ("0:06", "Read tests/test_filters.py", ""),
     ("0:07", "Wrote tests/test_filters.py", "+17 −1"),
     ("0:08", "python3 -m unittest discover -q -s tests", "exit 1 1.6 s"),
     ("0:11", "Edited src/orders/filters.py", "+1 −1"),
     ("0:12", "python3 -m unittest discover -q -s tests", "passed 1.6 s"),
-    ("0:14", "Updated plan", "4/5 done"),
     ("0:16", "Edited docs/api.md", "+3 −1"),
     ("0:17", "python3 -m http.server 0 --bind 127.0.0.1", "accepted"),
     ("0:18", "sh -c 'echo building; sleep 1; echo missing module >&2; exit 2'", "accepted"),
-    ("0:19", "Updated plan", "5/5 done"),
     ("0:19", "Model replied", ""),
 ]
 
@@ -344,12 +367,12 @@ def test_a_real_task_lists_each_step_with_its_time_and_outcome(windows):
     assert text(window, ".act-rest") == "the failed command now passes"
     assert text(window, ".act-line") == "3 code files untested · oldest 0:02"
     assert text(window, ".act-time-words") == "Model 0:08Steps 0:03You 0:07"
-    # Done: no controls, no running clock, and the finished plan has no line.
+    # The finished checklist stays available after the task ends.
     assert get(window, "return document.querySelectorAll('.act-controls button').length") == 0
-    assert run_js(window, "document.querySelector('.act-plan').hidden")
+    assert text(window, ".act-plan-words") == "5 of 5"
     # Everything is the terminal's whole record, in its order.
     click(window, ".act-filter")
-    assert holds(window, "document.querySelectorAll('.menu .entry').length === 2")
+    assert holds(window, "document.querySelectorAll('.menu .entry').length === 5")
     press(window, Key.Key_Down)
     press(window, Key.Key_Return)
     whole = {}
@@ -1100,7 +1123,9 @@ def test_keys_move_open_find_and_control_and_escape_goes_back_one_thing_at_a_tim
     press(window, Key.Key_Tab)
     assert wait_for(lambda: run_js(window, at) == "c59")
     page = run_js(
-        window, "Math.max(1, Math.floor(document.querySelector('.act-list').clientHeight / 28) - 1)"
+        window,
+        "Math.max(1, Math.floor(document.querySelector('.act-list').clientHeight / "
+        "document.querySelector('.act-rows .act-item').offsetHeight) - 1)",
     )
     for key, expected in (
         (Key.Key_Up, 58),
@@ -1177,6 +1202,11 @@ def test_the_tab_before_the_first_task_while_it_waits_and_when_it_cannot_be_read
     feed.answer({"task": None, "count": 0, "rows": [], "now": None, "earlier": []})
     assert wait_for(lambda: text(window, ".act-empty .title") == "Nothing has run yet")
     assert run_js(window, "document.querySelector('.act-bar').hidden")
+    assert holds(window, "document.querySelector('.act-find input').offsetWidth > 0")
+    assert text(window, ".act-filter") == "Summary"
+    open_steps_menu_item(window, "Everything")
+    assert wait_for(lambda: text(window, ".act-filter") == "Everything")
+    open_steps_menu_item(window, "Summary")
     # The first task begins while it is shown.
     feed.push(reset=True, task=task(), now=NOW, rows=[[0, step(0)]], count=1)
     assert wait_for(lambda: sentences(window) == ["Read src/file_0.py"])
@@ -1257,6 +1287,10 @@ def test_a_branch_opened_while_the_tab_shows_brings_its_own_record(windows):
     window, feed = windows()
     opened(window, feed, many(30))
     typed(window, "Draft of this session")
+    click(window, ".act-pages [data-page=rules]")
+    assert holds(
+        window, "document.querySelector('.act-pages [aria-pressed=true]').dataset.page === 'rules'"
+    )
     client, before = feed.client, feed.session
     window.controller._timeline_opened(
         {
@@ -1268,6 +1302,9 @@ def test_a_branch_opened_while_the_tab_shows_brings_its_own_record(windows):
     )
     # Nothing of the session before is left while the branch opens, also when late.
     assert holds(window, "!!document.querySelector('.act-empty .skeleton')")
+    assert holds(
+        window, "document.querySelector('.act-pages [aria-pressed=true]').dataset.page === 'steps'"
+    )
     late = {"session": before, "view": feed.view, "rows": [[30, step(30)]], "count": 31}
     client.receive({"activity": late})
 
@@ -1283,6 +1320,37 @@ def test_a_branch_opened_while_the_tab_shows_brings_its_own_record(windows):
     feed.answer({"task": task(), "now": NOW, "rows": [[0, step(7)]], "count": 1})
     assert wait_for(lambda: sentences(window) == ["Read src/file_7.py"])
     assert window.view.work.open and text(window, ".act-word") == "Working"
+
+
+def test_declined_live_edit_keeps_the_decision_inside_the_refused_action(windows):
+    window, feed = windows()
+    receipt = {
+        "key": "task:2:approval:a",
+        "at": 1000,
+        "kind": "you",
+        "text": "Approval · a.py",
+        "right": "declined",
+        "mark": "refused",
+        "calls": ["c1"],
+        "phases": [["Requested", 1000], ["Declined", 3000]],
+        "in_steps": True,
+    }
+    edit = step(
+        1,
+        at=3000,
+        kind="edit",
+        tool="edit",
+        text="Did not run edit · a.py",
+        mark="refused",
+        right="refused",
+        phases=[["Rejected", 3000]],
+        in_steps=True,
+    )
+    opened(window, feed, [receipt])
+    feed.push(rows=[[1, edit]], count=2)
+    assert wait_for(lambda: sentences(window) == [edit["text"]])
+    click(window, ".act-item .act-row")
+    assert wait_for(lambda: "Declined" in text(window, ".act-detail"))
 
 
 def test_a_decline_a_refusal_and_a_models_no_each_have_one_row(windows):
@@ -1502,6 +1570,14 @@ def test_reduced_motion_stops_every_pulse_and_the_level_alone_is_spoken(windows)
     window.change_setting("motion", "off")
     assert holds(window, "document.documentElement.dataset.motion === 'off'")
     assert get(window, pulses) == ["none"] * 4
+    assert get(
+        window,
+        """
+        const indicator = getComputedStyle(document.querySelector(".act-pages"), "::before");
+        const content = getComputedStyle(document.querySelector("#work .work-scroll"));
+        return [indicator.transitionDuration, content.animationName];
+    """,
+    ) == ["0s", "none"]
     spoken = (
         "return [...document.querySelectorAll('#work[data-view=activity] [aria-live], "
         "#work[data-view=activity] [role=status]')].map(n => n.className)"
@@ -1589,6 +1665,9 @@ def test_the_focus_an_update_takes_goes_where_escape_stops_nothing(windows):
     run_js(window, "document.querySelector('.act-filter').focus(); 1")
     feed.push(reset=True, task=None, now=None, rows=[], count=0)
     assert wait_for(lambda: active(window) == "Message")
+    run_js(window, "document.querySelector('.act-find input').focus(); 1")
+    feed.push(task=None, now=None, rows=[], count=0)
+    assert wait_for(lambda: holds(window, "document.activeElement.matches('.act-find input')"))
 
 
 def test_a_note_stays_by_its_row_until_enter_or_escape(windows):
@@ -1851,3 +1930,1143 @@ def test_a_reply_that_arrives_on_another_tab_starts_no_timer(windows):
     feed.said(False, "Nothing is held")
     assert wait_for(lambda: any(sent.get("said") for sent in window.sent))
     assert get(window, "return waits.filter(ms => ms > 5000);") == []
+
+
+@pytest.mark.parametrize("page", ["rules", "timelines"])
+def test_arrow_back_from_changes_returns_to_the_activity_page(windows, page):
+    window, feed = windows()
+    opened(window, feed, [step(1)])
+    click(window, f".act-pages [data-page={page}]")
+    selected = (
+        f"document.querySelector('.act-pages [aria-pressed=true]')?.dataset.page === '{page}'"
+    )
+    assert holds(window, selected)
+    run_js(window, "document.getElementById('work-tab-activity').focus(); 1")
+    press(window, Key.Key_Right)
+    assert holds(window, "!!document.querySelector('#work[data-view=changes]')")
+    press(window, Key.Key_Left)
+    assert holds(window, selected)
+    if page == "rules":
+        feed.answer({"task": task(), "now": NOW, "rows": [[0, step(1)]], "count": 1, "earlier": []})
+        assert holds(window, "!document.querySelector('.act-page').hidden")
+    else:
+        assert holds(window, "!!document.querySelector('#work .tl-nav')")
+
+
+def test_activity_views_keep_their_parent_and_positions_when_switching(windows):
+    window, feed = windows()
+    opened(window, feed, [step(1)])
+    assert get(
+        window, "return [...document.querySelectorAll('.act-pages button')].map(b=>b.textContent)"
+    ) == ["Steps", "Timelines", "Rules"]
+    assert not run_js(window, "!!document.getElementById('work-tab-jobs')")
+
+    def position(page):
+        assert holds(window, "document.querySelector('.tab.on')?.id === 'work-tab-activity'")
+        assert holds(
+            window,
+            f"document.querySelector('.act-pages [aria-pressed=true]')?.dataset.page === '{page}'",
+        )
+        return get(
+            window,
+            "return [...document.querySelectorAll('.act-pages button')].map(b => [b.offsetLeft, b.offsetTop, b.offsetWidth])",
+        )
+
+    places = position("steps")
+    run_js(
+        window,
+        "window.navButtons = [...document.querySelectorAll('.work-head .tab, .act-pages button')]; 1",
+    )
+    run_js(window, "document.querySelector('[data-page=steps]').focus(); 1")
+    press(window, Key.Key_3)
+    assert position("rules") == places
+
+    def request():
+        return next(
+            (
+                n
+                for n, method, params in reversed(feed.client.requests)
+                if method == "control" and params.get("page") == "rules"
+            ),
+            None,
+        )
+
+    assert wait_for(request)
+    result = {"ok": True, "page": "rules", "data": {"rules": [], "options": [], "rungs": []}}
+    feed.client.receive({"id": request(), "result": result})
+    assert holds(
+        window, "document.querySelector('.act-page').innerText.includes('Stops and watches')"
+    )
+    press(window, Key.Key_2)
+    assert position("timelines") == places
+    assert holds(window, "navButtons.every(button => button.isConnected)")
+    click(window, "[data-page=rules]")
+    assert holds(window, "!!document.querySelector('.act-frame')")
+    feed.answer({"task": task(), "now": NOW, "rows": [[0, step(1)]], "count": 1, "earlier": []})
+    assert position("rules") == places
+    click(window, "[data-page=steps]")
+    assert position("steps") == places
+    assert holds(window, "navButtons.every(button => button.isConnected)")
+    assert holds(window, "document.querySelector('.act-page').hidden")
+    click(window, ".act-filter")
+    assert holds(window, "!!document.querySelector('.menu .entry')")
+    run_js(
+        window,
+        "[...document.querySelectorAll('.menu .entry')].find(el => el.textContent.includes('Background commands')).click();1",
+    )
+    assert holds(window, "!!document.querySelector('#work[data-view=jobs]')")
+    assert position("steps") == places
+    click(window, "[data-page=steps]")
+    assert holds(window, "!!document.querySelector('.act-frame')")
+
+
+def test_both_panels_show_the_same_record_and_stop_requires_confirmation(windows):
+    from types import SimpleNamespace
+
+    from activity_fixtures import HISTORY, at, example_events
+
+    from gearfifth.activity_feed import ActivityFeed, View
+    from gearfifth.work_panel import activity_steps
+
+    window, feed = windows()
+    window.controller.open_work("activity")
+    started = int(time.time() * 1000) - 43_000
+    events = [
+        dict(e, ts_ms=started + e["ts_ms"] - at(0))
+        for e in example_events()
+        if e["ts_ms"] <= at(43)
+    ]
+    source = ActivityFeed(SimpleNamespace(events=events, id=feed.session))
+    source.history(HISTORY)
+    assert source.replay(5)
+    now = started + 43_000
+    source.model.tick(now)
+    packet = source.packet(View(1), {"can_control": True}, now, first=True)
+    feed.answer(packet)
+    terminal = activity_steps(source.model.snapshot_for_terminal(now).timeline)
+    keys = [e.key for e in terminal]
+    assert not any(e.text == "Updated plan" for e in terminal)
+    assert not any(":approval:" in key for key in keys)
+    assert holds(
+        window, "document.querySelector('.act-plan-words')?.textContent.includes('2 of 3')"
+    )
+    assert holds(window, "document.querySelector('.act-line')?.textContent.includes('Step time')")
+    assert not run_js(window, "!!document.querySelector('.act-rows [data-since]')")
+    assert wait_for(
+        lambda: (
+            get(
+                window,
+                "return [...document.querySelectorAll('.act-rows .act-item')].map(item=>item.dataset.key)",
+            )
+            == keys
+        )
+    )
+    click(window, '.act-item[data-key="task:2:call:e1"] .act-row')
+    assert wait_for(lambda: "Waited 1s for your answer" in text(window, ".act-detail"))
+    detail = text(window, ".act-detail")
+    assert "Approval requested" in detail and "Approved" in detail
+    click(window, ".act-item .act-row")
+    assert holds(window, "!!document.querySelector('[data-act=stop-task]')")
+    click(window, "[data-act=stop-task]")
+    assert holds(window, "document.activeElement.dataset.act === 'keep'")
+    press(window, Key.Key_Return)
+    assert not feed.client.sent("control")
+    click(window, "[data-act=stop-task]")
+    assert holds(window, "!!document.querySelector('[data-act=stop-now]')")
+    click(window, "[data-act=stop-now]")
+    assert wait_for(
+        lambda: (
+            feed.client.sent("control")
+            == [
+                {
+                    "action": "stop_task",
+                    "confirmed": True,
+                    "session": feed.session,
+                    "task_seq": packet["task"]["seq"],
+                }
+            ]
+        )
+    )
+
+
+def test_usage_shows_capacity_left_and_warns_only_when_space_is_low(windows):
+    window, feed = windows()
+    window.view.set_status(context_tokens=100, context_window=1000)
+    assert holds(window, "!document.querySelector('button.context').hidden")
+    click(window, "button.context")
+    assert holds(window, "!document.getElementById('work')")
+    assert holds(
+        window, "document.querySelector('.context-card')?.textContent.includes('900 tokens')"
+    )
+    ring = "document.querySelector('.context-card circle:last-child').getAttribute('stroke')"
+    assert run_js(window, ring) == "var(--accent)"
+    window.view.set_status(context_tokens=950)
+    assert holds(
+        window, "document.querySelector('.context-card').textContent.includes('50 tokens')"
+    )
+    assert run_js(window, ring) == "var(--red)"
+
+
+@pytest.mark.parametrize("exit_graph", ["steps", "escape"])
+def test_timelines_and_live_steps_share_the_activity_tab(windows, exit_graph):
+    window, feed = windows()
+    opened(window, feed, [step(1)])
+    click(window, ".act-pages [data-page=timelines]")
+    assert holds(window, "!!document.querySelector('#work .tl-nav')")
+    assert holds(window, "document.querySelector('.work-head .tab.on').dataset.view === 'activity'")
+    assert holds(
+        window,
+        "document.querySelector('#work-content').getAttribute('aria-labelledby') === 'work-tab-activity'",
+    )
+    if exit_graph == "steps":
+        click(window, ".act-pages [data-page=steps]")
+    else:
+        press(window, Key.Key_Escape)
+    assert holds(window, "!!document.querySelector('#work .act-frame')")
+    assert holds(
+        window, "document.activeElement.matches('#work-tab-activity, .act-pages [data-page=steps]')"
+    )
+
+
+@pytest.mark.parametrize("use_mouse", [True, False])
+def test_activity_checklist_returns_to_the_same_steps(windows, use_mouse):
+    window, feed = windows()
+    opened(window, feed, many(80))
+    assert run_js(window, "document.querySelector('.act-plan').hidden")
+    plan = [
+        {"text": "Read file", "status": "done"},
+        {"text": "Update tests", "status": "in_progress", "owner": "Kai"},
+    ]
+    window.controller._show_plan(plan)
+    feed.push(now={**NOW, "plan": {"done": 1, "total": 2, "current": "Update tests"}})
+    assert holds(window, "!document.querySelector('.act-plan').hidden")
+    run_js(window, "document.querySelector('.act-list').scrollTop = 370; 1")
+    QTest.qWait(100)
+    if use_mouse:
+        click(window, ".act-plan")
+    else:
+        run_js(window, "document.querySelector('.act-plan').focus(); 1")
+        press(window, Key.Key_5)
+        assert holds(window, "!!document.querySelector('.act-plan:focus')")
+        press(window, Key.Key_Return)
+    assert holds(window, "document.querySelectorAll('.plan-step').length === 2")
+    assert text(window, ".plan-step.in_progress .pill") == "Kai"
+    assert holds(window, "document.querySelector('.tab.on').id === 'work-tab-activity'")
+    assert holds(window, "!document.getElementById('work-tab-plan')")
+    if use_mouse:
+        click(window, ".plan-collapse")
+    else:
+        press(window, Key.Key_5)
+        assert holds(window, "!!document.querySelector('.plan-collapse')")
+        press(window, Key.Key_Escape)
+    assert holds(window, "!!document.querySelector('.act-frame')")
+    assert holds(window, "document.activeElement.matches('.act-plan')")
+    assert holds(window, "document.querySelector('.act-list').scrollTop === 370")
+
+
+def open_steps_menu_item(window, label):
+    click(window, ".act-filter")
+    assert holds(window, "!!document.querySelector('.menu .entry')")
+    run_js(
+        window,
+        "[...document.querySelectorAll('.menu .entry')]"
+        f".find(el => el.textContent.includes({json.dumps(label)})).click();1",
+    )
+
+
+def test_enter_opens_a_chapter_and_selects_the_exact_recorded_step(windows):
+    window, feed = windows()
+    first = step(0)
+    second = step(1, at=first["at"], text=first["text"])
+    opened(window, feed, [first, second])
+    open_steps_menu_item(window, "Chapters")
+
+    def reads():
+        return [
+            n
+            for n, method, fields in feed.client.requests
+            if method == "control" and fields.get("page") == "chapters"
+        ]
+
+    assert wait_for(reads)
+    chapter = {
+        "title": "Looking around",
+        "duration": 4000,
+        "steps": [[0, second["text"], "", second["key"]]],
+    }
+    data = {"chapters": [chapter], "ahead": [], "open": [], "files": {}}
+    result = {"ok": True, "page": "chapters", "data": data}
+    feed.client.receive({"id": reads()[-1], "result": result})
+    assert holds(window, "!!document.querySelector('.act-page summary')")
+    run_js(window, "document.querySelector('.act-page summary').focus(); 1")
+    press(window, Key.Key_Return)
+    assert holds(window, "!!document.querySelector('.act-page details[open] .link-button')")
+    run_js(window, "document.querySelector('.act-page .link-button').focus(); 1")
+    press(window, Key.Key_Return)
+    assert wait_for(
+        lambda: (
+            run_js(window, "document.querySelector('.act-item.open')?.dataset.key") == second["key"]
+        )
+    )
+
+
+def test_folded_prompts_keep_a_working_toolbar_above_the_list(windows):
+    window, feed = windows()
+    opened(window, feed, many(3))
+    click(window, ".act-task")
+    assert holds(window, "document.querySelector('.act-frame').hidden")
+    assert get(
+        window,
+        """const tools = document.querySelector('.act-tools').getBoundingClientRect();
+        return tools.height > 0 && tools.bottom <= document.querySelector('.act-task').getBoundingClientRect().top""",
+    )
+    open_steps_menu_item(window, "Everything")
+    assert wait_for(lambda: text(window, ".act-filter") == "Everything")
+    assert run_js(window, "document.querySelector('.act-frame').hidden")
+    click(window, ".act-find input")
+    QTest.keyClicks(proxy(window), "file_1")
+    assert holds(window, "!document.querySelector('.act-frame').hidden")
+    assert wait_for(lambda: sentences(window) == ["Read src/file_1.py"])
+    click(window, ".act-task")
+    assert holds(window, "document.querySelector('.act-filter').offsetWidth > 0")
+
+
+@pytest.mark.parametrize("focus_reader_button", [False, True])
+def test_shorter_window_keeps_the_open_prompt_above_its_steps(windows, focus_reader_button):
+    window, feed = windows(size=(1440, 900))
+    opened(window, feed, [step(0)])
+    feed.push(
+        task=task(followups=[[1, "Check date filtering"]]),
+        rows=[[1, step(1, text="You sent guidance")], [2, step(2)]],
+        count=3,
+    )
+    assert wait_for(lambda: sentences(window) == ["Read src/file_2.py"])
+    visible = """(() => {
+      const row = document.querySelector('.act-open-prompt');
+      const outer = row.parentElement.getBoundingClientRect(), box = row.getBoundingClientRect();
+      return box.top >= outer.top - 1 && box.bottom <= outer.bottom + 1;
+    })()"""
+    assert holds(window, visible)
+    if focus_reader_button:
+        run_js(window, "document.querySelector('.act-full-prompt').focus(); 1")
+    window.set_zoom(150)
+    window.resize(960, 600)
+    assert holds(window, "innerHeight <= 450")
+    assert holds(window, visible, timeout=2)
+    if focus_reader_button:
+        assert holds(window, "document.activeElement.matches('.act-full-prompt')")
+    assert text(window, ".act-open-prompt .act-prompt") == "Check date filtering"
+    assert sentences(window) == ["Read src/file_2.py"]
+
+
+def test_steps_group_prompts_inline_and_switch_between_archived_and_latest(windows):
+    window, feed = windows()
+    opened(window, feed, many(1))
+    run_js(window, "document.querySelector('.act-filter').focus(); 1")
+    press(window, Key.Key_4)
+    assert holds(window, "document.querySelector('.act-page').hidden")
+    assert text(window, ".act-prompt") == "Review"
+    assert "Task history" not in text(window, ".work-body")
+    assert "Guesses" not in text(window, ".work-body")
+    click(window, ".act-task")
+    assert holds(window, "document.querySelector('.act-frame').hidden")
+    click(window, ".act-task")
+    assert holds(window, "!document.querySelector('.act-frame').hidden")
+    feed.push(
+        reset=True,
+        task=task(number=1, seq=12, title="Run tests"),
+        now=NOW,
+        earlier=[{"number": 0, "title": "Review", "duration_ms": 1000}],
+        count=0,
+        rows=[],
+    )
+    assert wait_for(
+        lambda: text(window, ".act-task[aria-expanded=true] .act-prompt") == "Run tests"
+    )
+    assert text(window, ".act-task[aria-expanded=false] .act-prompt") == "Review"
+    click(window, ".act-task[aria-expanded=false]")
+    assert wait_for(lambda: feed.client.sent("activity")[-1] == {"open": True, "task": 0})
+    assert holds(
+        window,
+        "!!document.querySelector('.act-empty .skeleton') && document.querySelector('.act-bar').hidden",
+    )
+    feed.answer({"task": task(ended_ms=1000), "now": NOW, "rows": [[0, step(3)]], "count": 1})
+    assert wait_for(lambda: sentences(window) == ["Read src/file_3.py"])
+    assert text(window, ".act-task[aria-expanded=true] .act-prompt") == "Review"
+    click(window, ".act-task[aria-expanded=false]")
+    assert wait_for(lambda: feed.client.sent("activity")[-1] == {"open": True})
+    feed.answer(
+        {
+            "task": task(number=1, seq=12, title="Run tests"),
+            "now": NOW,
+            "rows": [[0, step(5)]],
+            "count": 1,
+        }
+    )
+    assert wait_for(lambda: sentences(window) == ["Read src/file_5.py"])
+    open_steps_menu_item(window, "Export this task")
+    assert wait_for(lambda: "export_task" in actions(feed))
+    assert feed.client.sent("control")[-1]["task_seq"] == 12
+    feed.said(True, "Task exported")
+    assert wait_for(lambda: text(window, ".act-line") == "Task exported")
+
+
+def test_archived_prompt_survives_changes_and_keeps_the_latest_title_current(windows):
+    window, feed = windows()
+    opened(window, feed, [step(1)])
+    earlier = [{"number": 0, "title": "Review", "duration_ms": 1000}]
+    latest = task(number=1, seq=12, title="Test")
+    live = {"task": latest, "now": NOW, "earlier": earlier, "count": 0, "rows": []}
+    feed.push(reset=True, **live)
+    assert holds(window, "document.querySelectorAll('.act-task').length === 2")
+    click(window, ".act-task[aria-expanded=false]")
+    archive = {
+        "task": task(ended_ms=1000),
+        "now": None,
+        "rows": [[0, step(3)]],
+        "count": 1,
+        "earlier": earlier,
+        "latest": latest,
+    }
+    assert wait_for(lambda: feed.client.sent("activity")[-1] == {"open": True, "task": 0})
+    feed.answer(archive)
+    assert wait_for(lambda: sentences(window) == ["Read src/file_3.py"])
+    assert text(window, ".act-duration") == "Live"
+    click(window, "#work-tab-changes")
+    assert holds(window, "!!document.querySelector('#work[data-view=changes]')")
+    click(window, "#work-tab-activity")
+    assert wait_for(lambda: feed.client.sent("activity")[-1] == {"open": True})
+    feed.answer(live)
+    assert wait_for(lambda: feed.client.sent("activity")[-1] == {"open": True, "task": 0})
+    feed.answer(archive)
+    assert wait_for(lambda: sentences(window) == ["Read src/file_3.py"])
+    feed.push(
+        earlier=earlier + [{"number": 1, "title": "Test", "duration_ms": 2000}],
+        latest=task(number=2, seq=23, title="Review"),
+    )
+    assert holds(window, "document.querySelectorAll('.act-task').length === 3")
+    assert get(
+        window, "return [...document.querySelectorAll('.act-prompt')].map(n => n.textContent)"
+    ) == ["Review", "Test", "Review"]
+    assert sentences(window) == ["Read src/file_3.py"]
+
+
+def test_full_prompt_reader_preserves_lines_and_returns_to_steps(windows):
+    window, feed = windows()
+    opened(window, feed, [step(1)])
+    click(window, ".act-full-prompt")
+    assert wait_for(lambda: "section" in actions(feed))
+    fields = feed.client.sent("control")[-1]
+    assert fields["page"] == "prompt" and fields["key"] == "task:2:event:2"
+    n = next(n for n, method, _ in reversed(feed.client.requests) if method == "control")
+    body = "Review the tracker\n" + "界" * 420 + "\nLast line <script>"
+    feed.client.receive(
+        {
+            "id": n,
+            "result": {"ok": True, "page": "prompt", "data": {"key": fields["key"], "text": body}},
+        }
+    )
+    assert wait_for(lambda: text(window, ".act-prompt-text") == body)
+    assert get(
+        window,
+        "const b=document.querySelector('.act-prompt-text'); return b.scrollWidth <= b.clientWidth + 1",
+    )
+    press(window, Key.Key_Escape)
+    assert holds(window, "!document.querySelector('.act-frame').hidden")
+    assert sentences(window) == ["Read src/file_1.py"]
+    assert holds(window, "document.activeElement.matches('.act-full-prompt')")
+
+
+def test_followups_are_numbered_siblings_and_open_their_own_steps(windows):
+    window, feed = windows()
+    earlier = [
+        {
+            "number": 0,
+            "title": "Build",
+            "duration_ms": 1000,
+            "followups": [[1, "Test"], [3, "Review"], [5, "Finish"]],
+        }
+    ]
+    latest = task(number=1, seq=20, title="Fix dates", followups=[[1, "Combine filters"]])
+
+    def packet(task_info, start, size):
+        rows = [
+            [i, step(start + i, **({"text": "You sent guidance", "target": ""} if i % 2 else {}))]
+            for i in range(size)
+        ]
+        return {
+            "task": task_info,
+            "earlier": earlier,
+            "rows": rows,
+            "count": size,
+            "now": NOW if start == 10 else None,
+        }
+
+    window.controller.open_work("activity")
+    feed.answer(packet(latest, 10, 3))
+    assert wait_for(lambda: sentences(window) == ["Read src/file_12.py"])
+    toolbar_first = """const tools = document.querySelector('.act-tools').getBoundingClientRect();
+        const prompts = document.querySelector('.act-tasks').getBoundingClientRect();
+        return tools.height > 0 && tools.bottom <= prompts.top + 1;"""
+    assert get(window, toolbar_first)
+    assert get(
+        window,
+        "return [...document.querySelectorAll('.act-task')].map(b=>[b.querySelector('.act-ordinal').textContent,b.querySelector('.act-prompt').textContent])",
+    ) == [
+        [str(i), title]
+        for i, title in enumerate(
+            ["Build", "Test", "Review", "Finish", "Fix dates", "Combine filters"], 1
+        )
+    ]
+    click(window, '.act-task[data-number="4"]')
+    assert wait_for(lambda: sentences(window) == ["Read src/file_10.py"])
+    click(window, '.act-task[data-number="3"]')
+    assert wait_for(lambda: feed.client.sent("activity")[-1] == {"open": True, "task": 0})
+    feed.answer(packet(task(title="Build", ended_ms=1000, followups=earlier[0]["followups"]), 0, 7))
+    assert wait_for(lambda: sentences(window) == ["Read src/file_6.py"])
+    click(window, '.act-task[data-number="2"]')
+    assert wait_for(lambda: sentences(window) == ["Read src/file_4.py"])
+    assert text(window, ".act-task[aria-expanded=true] .act-prompt") == "Review"
+    assert get(window, toolbar_first)
+    click(window, ".act-full-prompt")
+    assert wait_for(lambda: "section" in actions(feed))
+    fields = feed.client.sent("control")[-1]
+    assert fields["key"] == step(3)["key"]
+    n = next(n for n, method, _ in reversed(feed.client.requests) if method == "control")
+    body = "Review\nComplete archived follow-up"
+    feed.client.receive(
+        {
+            "id": n,
+            "result": {"ok": True, "page": "prompt", "data": {"key": fields["key"], "text": body}},
+        }
+    )
+    assert wait_for(lambda: text(window, ".act-prompt-text") == body)
+    click(window, ".act-prompt-head .link-button")
+    assert holds(window, "!document.querySelector('.act-frame').hidden")
+    assert text(window, ".act-task[aria-expanded=true] .act-prompt") == "Review"
+    assert sentences(window) == ["Read src/file_4.py"]
+    click(window, '.act-task[data-number="4"]')
+    assert wait_for(lambda: feed.client.sent("activity")[-1] == {"open": True})
+    feed.answer(packet(latest, 10, 3))
+    assert wait_for(lambda: sentences(window) == ["Read src/file_10.py"])
+
+
+def test_rules_confirm_removal_and_refresh_without_removing_other_rules(windows):
+    window, feed = windows()
+    opened(window, feed, many(1))
+    click(window, ".act-pages [data-page=rules]")
+
+    def requests(action):
+        return [
+            n
+            for n, method, fields in feed.client.requests
+            if method == "control" and fields.get("action") == action
+        ]
+
+    assert wait_for(lambda: requests("section"))
+    before = requests("section")[-1]
+    data = {
+        "rules": [["r1", "before edits", False, "hold"], ["w1", "pytest passes", True, "tell"]],
+        "options": ["Network access"],
+        "option_groups": ["Fence · pause at this level or higher"],
+        "held_rule": "r1",
+        "rungs": [],
+    }
+    result = {"ok": True, "page": "rules", "data": data}
+    feed.client.receive({"id": before, "result": result})
+    assert wait_for(lambda: "1 on · 1 off" in text(window, ".act-page"))
+    assert "Turn on" in text(window, ".act-page")
+    assert "Watches · notify only" in text(window, ".act-page")
+    click(window, '.act-page [data-action="Add a stop point"]')
+    assert wait_for(lambda: "Network access" in text(window, ".act-page"))
+    assert "Fence · pause" in text(window, ".act-page")
+    click(window, '.act-page [data-action="Remove:r1"]')
+    assert "Task paused here" in text(window, ".act-page")
+    assert "will stay paused" in text(window, ".act-page")
+    click(window, '.act-page [data-action="Keep:r1"]')
+    assert not requests("remove_rule")
+    click(window, '.act-page [data-action="Remove:r1"]')
+    click(window, ".act-rule-delete")
+    assert wait_for(lambda: requests("remove_rule"))
+    assert feed.client.sent("control")[-1] == {
+        "action": "remove_rule",
+        "session": feed.session,
+        "rule": "r1",
+    }
+    feed.client.receive(
+        {"id": requests("remove_rule")[-1], "result": {"ok": True, "words": "Removed"}}
+    )
+    assert wait_for(lambda: requests("section")[-1] != before)
+    data["rules"] = data["rules"][1:]
+    feed.client.receive({"id": requests("section")[-1], "result": result})
+    assert wait_for(lambda: "before edits" not in text(window, ".act-page"))
+    assert "pytest passes" in text(window, ".act-page")
+    click(window, '.act-page [data-action="Remove:w1"]')
+    click(window, ".act-rule-delete")
+    assert wait_for(lambda: requests("unwatch"))
+    assert feed.client.sent("control")[-1]["rule"] == "w1"
+
+
+def test_custom_rule_builder_keeps_draft_during_updates_and_handles_errors(windows):
+    from gearfifth.custom_rules import menu
+
+    window, feed = windows()
+    opened(window, feed, many(1))
+    click(window, ".act-pages [data-page=rules]")
+
+    def requests(action):
+        return [
+            n
+            for n, method, fields in feed.client.requests
+            if method == "control" and fields.get("action") == action
+        ]
+
+    assert wait_for(lambda: requests("section"))
+    data = {"rules": [], "options": [], "rungs": [], "builder": menu()}
+    result = {"ok": True, "page": "rules", "data": data}
+    feed.client.receive({"id": requests("section")[-1], "result": result})
+    assert wait_for(lambda: "Create custom rule" in text(window, ".act-page"))
+    click(window, ".act-rule-create")
+    click(window, ".act-rule-form input[name=target]")
+    QTest.keyClicks(proxy(window), "src/example.py")
+    assert holds(
+        window, "document.querySelector('.act-rule-form [name=target]').value === 'src/example.py'"
+    )
+    press(window, Key.Key_Escape)
+    assert holds(window, "!document.querySelector('.act-rule-form')")
+    assert not requests("custom_rule")
+    click(window, ".act-rule-create")
+    js(
+        window,
+        """const select = document.querySelector('.act-rule-form [name=condition]');
+                  select.value = 'consecutive_fails';
+                  select.dispatchEvent(new Event('change'));""",
+    )
+    click(window, ".act-rule-form input[name=target]")
+    QTest.keyClicks(proxy(window), "pytest -q")
+    data["rungs"] = [["files", 1, ""]]
+    data["rules"] = [["r1", "File edits", False, "hold"]]
+    feed.client.receive({"id": requests("section")[-1], "result": result})
+    assert wait_for(lambda: "Turn on" in text(window, ".act-page"))
+    assert holds(
+        window,
+        "document.activeElement.name === 'target' && document.activeElement.value === 'pytest -q'",
+    )
+    click(window, ".act-rule-form [type=submit]")
+    assert wait_for(lambda: requests("custom_rule"))
+    assert next(p for p in feed.client.sent("control") if p.get("action") == "custom_rule") == {
+        "session": feed.session,
+        "action": "custom_rule",
+        "condition": "consecutive_fails",
+        "target": "pytest -q",
+        "amount": "2",
+        "effect": "hold",
+    }
+    feed.client.receive(
+        {"id": requests("custom_rule")[-1], "result": {"ok": False, "words": "Try again"}}
+    )
+    assert wait_for(lambda: "Try again" in text(window, ".act-rule-form"))
+    click(window, ".act-rule-form [type=submit]")
+    assert wait_for(lambda: len(requests("custom_rule")) == 2)
+    feed.client.receive(
+        {"id": requests("custom_rule")[-1], "result": {"ok": True, "words": "Saved"}}
+    )
+    assert holds(window, "!document.querySelector('.act-rule-form')")
+    assert wait_for(lambda: "Saved" in text(window, ".act-page"))
+
+
+def test_rule_draft_survives_leaving_rules_and_cancel_discards_it(windows):
+    from gearfifth.custom_rules import menu
+
+    window, feed = windows()
+    opened(window, feed, many(1))
+    latest = None
+
+    def request():
+        return next(
+            (
+                n
+                for n, method, fields in reversed(feed.client.requests)
+                if method == "control" and fields.get("page") == "rules"
+            ),
+            None,
+        )
+
+    for state in ("new", "restored", "cancelled"):
+        click(window, ".act-pages [data-page=rules]")
+        assert wait_for(lambda: request() and request() != latest)
+        latest = request()
+        result = {
+            "ok": True,
+            "page": "rules",
+            "data": {"rules": [], "options": [], "rungs": [], "builder": menu()},
+        }
+        feed.client.receive({"id": latest, "result": result})
+        assert wait_for(lambda: "Create custom rule" in text(window, ".act-page"))
+        if state == "new":
+            click(window, ".act-rule-create")
+            click(window, ".act-rule-form input[name=target]")
+            QTest.keyClicks(proxy(window), "src/lib.py")
+        elif state == "restored":
+            assert holds(
+                window,
+                "document.querySelector('.act-rule-form [name=target]')?.value === 'src/lib.py'",
+            )
+            click(window, ".act-rule-form [type=button]")
+        else:
+            assert holds(window, "!document.querySelector('.act-rule-form')")
+        click(window, ".act-pages [data-page=steps]")
+    assert not any(p.get("action") == "custom_rule" for p in feed.client.sent("control"))
+
+
+def test_late_custom_rule_save_cannot_close_a_new_editor(windows):
+    from gearfifth.custom_rules import menu
+
+    window, feed = windows()
+    opened(window, feed, many(1))
+    previous = None
+
+    def latest(action):
+        return next(
+            (
+                n
+                for n, method, fields in reversed(feed.client.requests)
+                if method == "control" and fields.get("action") == action
+            ),
+            None,
+        )
+
+    for path in ("a.py", "b.py"):
+        click(window, ".act-pages [data-page=rules]")
+        assert wait_for(lambda: latest("section") and latest("section") != previous)
+        previous = latest("section")
+        result = {
+            "ok": True,
+            "page": "rules",
+            "data": {"rules": [], "options": [], "rungs": [], "builder": menu()},
+        }
+        feed.client.receive({"id": previous, "result": result})
+        assert wait_for(lambda: "Create custom rule" in text(window, ".act-page"))
+        click(window, ".act-rule-create")
+        click(window, ".act-rule-form input[name=target]")
+        QTest.keyClicks(proxy(window), path)
+        if path == "a.py":
+            click(window, ".act-rule-form [type=submit]")
+            assert wait_for(lambda: latest("custom_rule"))
+            click(window, ".act-pages [data-page=steps]")
+    feed.client.receive({"id": latest("custom_rule"), "result": {"ok": True, "words": "Saved"}})
+    assert wait_for(lambda: latest("section") != previous)
+    assert holds(window, "document.querySelector('.act-rule-form [name=target]')?.value === 'b.py'")
+
+
+def test_rules_can_retry_a_failed_read_in_place(windows):
+    window, feed = windows()
+    opened(window, feed, many(1))
+    click(window, ".act-pages [data-page=rules]")
+
+    def reads():
+        return [
+            n
+            for n, method, fields in feed.client.requests
+            if method == "control" and fields.get("page") == "rules"
+        ]
+
+    assert wait_for(reads)
+    before = reads()[-1]
+    feed.client.receive({"id": before, "error": {"code": "busy", "message": "Cannot read rules"}})
+    assert wait_for(lambda: "Cannot read rules" in text(window, ".act-page"))
+    assert "Try again" in text(window, ".act-page")
+    click(window, ".act-page .link-button")
+    assert wait_for(lambda: reads()[-1] != before)
+    result = {"ok": True, "page": "rules", "data": {"rules": [], "options": [], "rungs": []}}
+    feed.client.receive({"id": reads()[-1], "result": result})
+    assert wait_for(lambda: "Stops and watches" in text(window, ".act-page"))
+    assert "Cannot read rules" not in text(window, ".act-page")
+
+
+def test_rules_drop_a_stale_step_key_before_offering_general_options(windows):
+    window, feed = windows()
+    row = step(1)
+    opened(window, feed, [row])
+    click(window, ".act-item .act-row")
+    assert holds(window, "!!document.querySelector('.act-item.open')")
+    click(window, ".act-pages [data-page=rules]")
+    assert wait_for(lambda: feed.client.sent("control"))
+    assert feed.client.sent("control")[-1]["key"] == row["key"]
+    request = feed.client.requests[-1][0]
+    feed.client.receive(
+        {
+            "id": request,
+            "result": {
+                "ok": True,
+                "page": "rules",
+                "data": {
+                    "step_missing": True,
+                    "rules": [],
+                    "options": ["Before the next command"],
+                    "rungs": [],
+                },
+            },
+        }
+    )
+    assert wait_for(lambda: "Add a stop point" in text(window, ".act-page"))
+    assert "Add a stop point or watch" not in text(window, ".act-page")
+    click(window, '.act-page [data-action="Add a stop point"]')
+    click(window, '.act-page [data-action="Before the next command"]')
+    assert wait_for(lambda: feed.client.sent("control")[-1]["action"] == "rule_option")
+    assert feed.client.sent("control")[-1] == {
+        "action": "rule_option",
+        "option": 0,
+        "session": feed.session,
+    }
+
+
+def test_return_to_steps_waits_for_current_controls_and_drops_stop_confirmation(windows):
+    window, feed = windows()
+    opened(window, feed, [step(1)])
+    click(window, ".act-item .act-row")
+    assert holds(window, "!!document.querySelector('[data-act=stop-task]')")
+    click(window, "[data-act=stop-task]")
+    assert holds(window, "!!document.querySelector('[data-act=stop-now]')")
+    click(window, "[data-page=timelines]")
+    assert holds(window, "!!document.querySelector('#work .tl-nav')")
+    click(window, "[data-page=steps]")
+    assert holds(window, "!!document.querySelector('.act-frame')")
+    assert run_js(window, "document.querySelector('.act-controls button').disabled")
+    assert not run_js(
+        window, "!!document.querySelector('[data-act=stop-now], [data-act=stop-task]')"
+    )
+    feed.answer({"task": task(), "now": NOW, "rows": [[0, step(1)]], "count": 1})
+    assert holds(window, "!!document.querySelector('[data-act=stop-task]')")
+    assert not run_js(window, "!!document.querySelector('[data-act=stop-now]')")
+    assert run_js(window, "document.querySelector('.act-controls button:enabled') !== null")
+    assert not feed.client.sent("control")
+
+
+def test_return_to_rules_never_uses_a_previous_tasks_step(windows):
+    window, feed = windows()
+    opened(window, feed, [step(1)])
+    click(window, ".act-item .act-row")
+    assert holds(window, "!!document.querySelector('.act-item.open')")
+    click(window, "[data-page=timelines]")
+    assert holds(window, "!!document.querySelector('#work .tl-nav')")
+    click(window, "[data-page=rules]")
+    assert holds(window, "document.querySelector('.act-page')?.innerText.includes('Reading')")
+    assert not feed.client.sent("control")
+    feed.answer({"task": task(seq=12), "now": NOW, "rows": [[0, step(4)]], "count": 1})
+    assert wait_for(lambda: feed.client.sent("control"))
+    assert feed.client.sent("control") == [
+        {"action": "section", "page": "rules", "session": feed.session}
+    ]
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        "#work-tab-activity",
+        ".act-pages [data-page=steps]",
+        "#work-tab-changes",
+        ".change-index .file",
+    ],
+)
+def test_escape_on_panel_navigation_or_changed_file_cannot_cancel_a_running_task(windows, selector):
+    from gearfifth.app.view_model import ChangedFile
+
+    window, feed = windows()
+    feed.client.steps.clear()
+    window._intent('{"type":"send","text":"Keep this task running"}')
+    assert window.controller.task_running
+    if "change" in selector:
+        window.controller.open_work("changes")
+        window.view.set_work(
+            loading=False, changes=[ChangedFile(path="example.py")], selected="example.py"
+        )
+    else:
+        opened(window, feed, [step(1)])
+    assert holds(window, f"!!document.querySelector({json.dumps(selector)})")
+    run_js(window, f"document.querySelector({json.dumps(selector)}).focus(); 1")
+    press(window, Key.Key_Escape)
+    assert wait_for(lambda: feed.client.sent("cancel") or active(window) == "Message")
+    assert not feed.client.sent("cancel")
+    assert window.controller.task_running and active(window) == "Message"
+
+
+def test_out_of_order_note_replies_keep_the_refused_draft_on_its_own_step(windows):
+    window, feed = windows()
+    opened(window, feed, many(3))
+    write(window, 1, "First draft")
+    press(window, Key.Key_Return)
+    assert wait_for(lambda: actions(feed) == ["note"])
+    write(window, 2, "Second draft")
+    press(window, Key.Key_Return)
+    assert wait_for(lambda: actions(feed) == ["note", "note"])
+    first, second = [n for n, method, _ in feed.client.requests if method == "control"]
+    feed.client.receive({"id": second, "result": {"ok": True, "words": "Second accepted"}})
+    assert wait_for(lambda: text(window, ".act-line") == "Second accepted")
+    assert holds(window, "!document.querySelector('.act-note input')")
+    feed.client.receive({"id": first, "error": {"code": "busy", "message": "First refused"}})
+    assert wait_for(lambda: text(window, ".act-line") == "First refused")
+    click(window, ".act-rows .act-item:first-child .act-row")
+    assert wait_for(lambda: note(window) == "First draft")
+    run_js(window, "document.querySelector('.act-note input').focus(); 1")
+    press(window, Key.Key_Return)
+    assert wait_for(lambda: len(actions(feed)) == 3)
+    assert feed.client.sent("control")[0] == feed.client.sent("control")[-1]
+
+
+def test_note_acknowledgement_preserves_edits_made_during_delivery(windows):
+    window, feed = windows()
+    opened(window, feed, many(2))
+    write(window, 2, "Original")
+    press(window, Key.Key_Return)
+    assert wait_for(lambda: actions(feed) == ["note"])
+    QTest.keyClicks(proxy(window), " updated")
+    assert wait_for(lambda: note(window) == "Original updated")
+    feed.said(True, "Accepted")
+    assert wait_for(lambda: text(window, ".act-line") == "Accepted")
+    assert note(window) == "Original updated"
+    press(window, Key.Key_Return)
+    assert wait_for(lambda: len(actions(feed)) == 2)
+    assert feed.client.sent("control")[-1]["text"] == "Original updated"
+
+
+def test_delayed_rule_reply_does_not_refresh_or_overwrite_chapters(windows):
+    window, feed = windows()
+    opened(window, feed, many(1))
+
+    def latest(action):
+        return next(
+            (
+                n
+                for n, method, fields in reversed(feed.client.requests)
+                if method == "control" and fields.get("action") == action
+            ),
+            None,
+        )
+
+    click(window, ".act-pages [data-page=rules]")
+    assert wait_for(lambda: latest("section"))
+    rules = latest("section")
+    data = {"rules": [["r1", "Edits", True, "stop"]], "options": [], "rungs": []}
+    feed.client.receive({"id": rules, "result": {"ok": True, "page": "rules", "data": data}})
+    assert wait_for(lambda: "Turn off" in text(window, ".act-page"))
+    click(window, ".act-page .link-button")
+    assert wait_for(lambda: latest("toggle_rule"))
+    click(window, ".act-pages [data-page=steps]")
+    open_steps_menu_item(window, "Chapters")
+    assert wait_for(lambda: latest("section") != rules)
+    chapters = latest("section")
+    data = {"chapters": [], "ahead": [], "open": [], "files": {}}
+    feed.client.receive({"id": chapters, "result": {"ok": True, "page": "chapters", "data": data}})
+    assert wait_for(lambda: "Nothing yet" in text(window, ".act-page"))
+    feed.client.receive(
+        {"id": latest("toggle_rule"), "result": {"ok": True, "words": "Stopped watching"}}
+    )
+    QTest.qWait(80)
+    assert "Stopped watching" not in text(window, ".act-page")
+    assert latest("section") == chapters
+
+
+def test_scrolling_near_the_end_does_not_measure_the_whole_step_list(windows):
+    window, feed = windows(size=(1440, 700))
+    opened(window, feed, many(300))
+    measured = get(
+        window,
+        """
+        const box = document.querySelector('.act-list');
+        const rows = [...box.querySelectorAll('.act-rows .act-row')];
+        box.dispatchEvent(new WheelEvent('wheel', {deltaY: -300}));
+        let count = 0;
+        for (const row of rows) {
+          row.getBoundingClientRect = function() {
+            count++;
+            return Element.prototype.getBoundingClientRect.call(this);
+          };
+        }
+        box.scrollTop -= 500;
+        box.dispatchEvent(new Event('scroll'));
+        for (const row of rows) delete row.getBoundingClientRect;
+        return count;
+    """,
+    )
+    assert 0 < measured < 60
+
+
+def test_failed_step_previews_only_its_own_saved_output(windows):
+    window, feed = windows()
+    failed = step(
+        1,
+        mark="failed",
+        kind="run",
+        tool="shell",
+        target="pytest",
+        text="Ran pytest",
+        right="exit 1",
+        detail=[
+            "Directory · packages/backend",
+            "Permission · Auto",
+            "Passed · 47",
+            "Failed · 3",
+            "Skipped · 2",
+        ],
+    )
+    opened(window, feed, [failed, step(2)])
+    assert not run_js(window, "!!document.querySelector('.act-lines')")
+
+    def reads():
+        return [
+            n
+            for n, method, params in feed.client.requests
+            if method == "inspect" and params.get("event_seq") == 11
+        ]
+
+    def reply(request):
+        data = {
+            "record": {"event_seq": 11, "capture_truncated": True},
+            "text": "full recorded output\nAssertionError: <b>41</b>",
+            "failure_excerpt": "AssertionError: <b>41</b>\ntest_total.py:38",
+            "next_offset": None,
+        }
+        feed.client.receive({"id": request, "result": {"view": "details", "data": data}})
+
+    assert not reads()
+    click(window, ".act-row")
+    assert wait_for(lambda: len(reads()) == 1)
+    for line in failed["detail"]:
+        assert text(window, ".act-lines").count(line) == 1
+    click(window, ".act-item:nth-child(2) .act-row")
+    reply(reads()[0])
+    assert holds(window, "!!document.querySelector('.act-item:nth-child(2) .act-detail')")
+    assert "AssertionError" not in text(window, ".act-detail")
+    click(window, ".act-row")
+    assert wait_for(lambda: len(reads()) == 2)
+    reply(reads()[-1])
+    assert holds(window, "!!document.querySelector('.act-excerpt pre')")
+    assert "Output excerpt · truncated" in text(window, ".act-excerpt")
+    assert "AssertionError: <b>41</b>" in text(window, ".act-excerpt pre")
+    assert not run_js(window, "!!document.querySelector('.act-excerpt b')")
+    assert "full recorded output" not in text(window, ".act-detail")
+    assert not run_js(window, "!!document.querySelector('.act-detail [data-act=output]')")
+    assert len(reads()) == 2
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_job_folds_only_its_own_launch_when_a_call_id_is_reused(windows, shared):
+    window, feed = windows()
+    common = dict(kind="run", tool="background", calls=["same"])
+    if shared:
+        common.update(in_steps=True)
+    launch = step(
+        1,
+        **common,
+        text="Background launch · worker",
+        right="accepted",
+        detail=["Directory · backend"],
+    )
+    failed = step(
+        2,
+        **common,
+        text="Background launch · other",
+        mark="failed",
+        detail=["Directory · frontend"],
+    )
+    job = step(3, **common, text="Background job · worker", right="running", running=True)
+    job.update(key="task:2:job:job-abcdefghijkl", job="job-abcdefghijkl", launch=launch["result"])
+    job.pop("result")
+    window.controller.open_work("activity")
+    feed.answer(
+        {"task": task(), "now": NOW, "rows": [[0, launch], [1, failed], [2, job]], "count": 3}
+    )
+    assert wait_for(lambda: len(rows(window)) == 2)
+    click(window, ".act-item:first-child .act-row")
+    assert holds(window, "!!document.querySelector('.act-lines')")
+    assert "Directory · frontend" in text(window, ".act-lines")
+    assert "Directory · backend" not in text(window, ".act-lines")
+    click(window, ".act-item:last-child .act-row")
+    assert wait_for(lambda: "Directory · backend" in text(window, ".act-lines"))
+    assert "Directory · frontend" not in text(window, ".act-lines")
+
+
+@pytest.mark.parametrize("scenario", ["live", "archived", "new_followup", "new_task", "new_choice"])
+def test_full_followup_survives_changes_and_waits_for_its_own_row(windows, scenario):
+    window, feed = windows()
+    archived = scenario in ("archived", "new_choice")
+    prompts = [[1, "Review changes"]]
+    review = task(number=0, seq=2, title="Build", followups=prompts)
+    later = task(number=1, seq=20, title="Deploy")
+    earlier = (
+        [dict(number=0, title="Build", duration_ms=1000, followups=prompts)] if archived else []
+    )
+    packet = {
+        "task": review,
+        "earlier": earlier,
+        "count": 3,
+        "now": None if archived else NOW,
+        "rows": [[0, step(0)], [1, step(1, text="You sent guidance")], [2, step(2)]],
+    }
+    live = packet
+    if archived:
+        packet.update(latest=later)
+        live = dict(task=later, earlier=earlier, count=1, now=NOW, rows=[[0, step(9)]])
+
+    def open_review():
+        assert holds(window, "!!document.querySelector('.act-full-prompt:not(:disabled)')")
+        click(window, ".act-full-prompt")
+        assert wait_for(lambda: "section" in actions(feed))
+        assert feed.client.sent("control")[-1]["key"] == step(1)["key"]
+
+    def answer_prompt():
+        fields = feed.client.sent("control")[-1]
+        assert fields["key"] == step(1)["key"]
+        n = next(n for n, method, _ in reversed(feed.client.requests) if method == "control")
+        data = {"key": fields["key"], "text": "Review changes in full"}
+        feed.client.receive({"id": n, "result": {"ok": True, "page": "prompt", "data": data}})
+        assert wait_for(lambda: text(window, ".act-prompt-text") == data["text"])
+
+    window.controller.open_work("activity")
+    feed.answer(live)
+    if archived:
+        assert holds(window, "!!document.querySelector('.act-task[data-number=\"1\"]')")
+        click(window, '.act-task[data-number="1"]')
+        assert wait_for(lambda: feed.client.sent("activity")[-1] == {"open": True, "task": 0})
+        feed.answer(packet)
+    assert wait_for(lambda: sentences(window) == ["Read src/file_2.py"])
+    open_review()
+    answer_prompt()
+    update = dict(
+        task={**review, "followups": [*prompts, [3, "Check the tests"]]},
+        count=5,
+        rows=[[3, step(3, text="You sent guidance")], [4, step(4)]],
+    )
+    if scenario == "new_followup":
+        feed.push(**update)
+        packet = {**packet, **update, "rows": packet["rows"] + update["rows"]}
+    click(window, "#work-tab-changes")
+    assert holds(window, "!!document.querySelector('#work[data-view=changes]')")
+    click(window, "#work-tab-activity")
+    assert wait_for(lambda: feed.client.sent("activity")[-1] == {"open": True})
+    if scenario == "new_task":
+        earlier = [dict(number=0, title="Build", duration_ms=1000, followups=prompts)]
+        packet.update(latest=later, now=None, earlier=earlier)
+        live = dict(task=later, earlier=earlier, count=1, now=NOW, rows=[[0, step(9)]])
+    if archived or scenario == "new_task":
+        feed.answer(live)
+        assert wait_for(lambda: feed.client.sent("activity")[-1] == {"open": True, "task": 0})
+    feed.answer({**packet, "rows": packet["rows"][2:]})
+    if scenario == "new_choice":
+        assert wait_for(lambda: sentences(window) == ["Read src/file_2.py"])
+        click(window, ".act-row")
+        assert holds(window, "!!document.querySelector('.act-item.open .act-detail')")
+        feed.push(rows=packet["rows"][:2], count=4)
+        feed.push(rows=[[3, step(3)]])
+        assert wait_for(lambda: len(sentences(window)) == 2)
+        assert actions(feed).count("section") == 1
+        return
+    feed.push(rows=packet["rows"][:2])
+    assert wait_for(lambda: actions(feed).count("section") == 2, timeout=2)
+    answer_prompt()
+    press(window, Key.Key_Escape)
+    assert wait_for(lambda: sentences(window) == ["Read src/file_2.py"])
+    if scenario == "live":
+        feed.push(**update)
+        assert wait_for(lambda: sentences(window) == ["Read src/file_4.py"])

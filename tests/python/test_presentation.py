@@ -372,6 +372,18 @@ def test_unmeasured_context_is_unknown_and_home_folder_is_a_tilde(monkeypatch, t
     assert home_location(Path("/elsewhere")) == "/elsewhere"
 
 
+async def test_workspace_preparation_is_not_counted_as_a_slow_model(monkeypatch):
+    monkeypatch.setattr("gearfifth.presentation.SLOW_REPLY_SECONDS", 0.2)
+    presenter, output = decorated_presenter(monkeypatch)
+    async with presenter.working("build", preparing=True):
+        await asyncio.sleep(0.3)
+        assert "Preparing workspace" in output.getvalue()
+        assert "waiting for the model" not in output.getvalue().lower()
+        presenter.event({"kind": {"type": "user_message", "text": "hi"}})
+        await asyncio.sleep(0.15)
+        assert "Waiting for the model" in output.getvalue()
+
+
 async def test_activity_says_the_model_is_still_awaited_after_a_long_silence(monkeypatch):
     monkeypatch.setattr("gearfifth.presentation.SLOW_REPLY_SECONDS", 0.2)
     presenter, output = decorated_presenter(monkeypatch)
@@ -435,8 +447,9 @@ def test_status_names_sandbox_mode_its_sandbox_and_that_web_pages_are_off():
     presenter, output = plain_presenter()
     show_status(presenter, status_config("auto"), "s1", None)
     shown = output.getvalue()
-    assert "edit files and run commands · permissions: Auto, asks only before destructive " in (
-        shown
+    assert (
+        "edit files and run commands · permissions: Auto, asks about destructive or unknown actions"
+        in shown
     )
     assert "commands run on this machine, not sandboxed" in shown
 
@@ -476,8 +489,8 @@ def test_the_auto_line_says_what_it_asks_and_its_one_risk():
     assert approval_line(switch) == (
         "Auto: runs on this computer without asking, except before what cannot be undone, "
         "changes outside this folder or to protected files, and what reaches other computers. "
-        "A program the rules do not know, such as what make or npm run starts, can change "
-        "anything you can."
+        "It also asks about unrecognized commands. Builds and tests can run project code "
+        "with your permissions."
     )
 
 

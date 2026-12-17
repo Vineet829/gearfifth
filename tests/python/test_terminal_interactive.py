@@ -1046,8 +1046,8 @@ def test_each_refused_start_folder_says_where_the_user_is(tmp_path, kind):
                 ],
                 "auto": [
                     f"You are in your home folder. {READS}",
-                    "On Auto, changes and commands run without asking, except destructive ones; "
-                    "a program the rules do not know can reach any file you can.",
+                    "Auto asks about destructive or unknown actions. Builds and tests "
+                    "can reach any file you can.",
                 ],
             }[kind]
         ), lines

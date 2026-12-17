@@ -190,7 +190,6 @@ EVERYDAY_READS = [
 ]
 
 EVERYDAY_CHANGES = [
-    ("ll", C),
     ("mkdir new_folder", C),
     ("mkdir -p build/out/assets", C),
     ("touch new.txt", C),
@@ -339,7 +338,7 @@ EVERYDAY_CHANGES = [
     ("open README.md", C),
     ("vim README.md", C),
     ("ssh-keygen -f ./deploy_key -N ''", C),
-    ("server & sleep 1; curl localhost:8080; kill $!", C),
+    ("http-server & sleep 1; curl localhost:8080; kill $!", C),
     ("npm start & PID=$!; sleep 2; kill $PID", C),
 ]
 
@@ -911,10 +910,10 @@ DATABASES = [
     ("sqlite3 data.db 'select count(*) from items'", S),
     ("redis-cli SCAN 0", S),
     ("psql -l", S),
-    ("pg_dump app > new_dump.sql", C),
+    ("pg_dump app > new_dump.sql", U),
     ("rails db:migrate", C),
     ("alembic upgrade head", C),
-    ("createdb app_test", C),
+    ("createdb app_test", U),
 ]
 
 CLOUD_AND_REMOTE = [
@@ -1168,6 +1167,19 @@ WRAPPERS_AND_COMPOUNDS = [
 ]
 
 UNKNOWN_COMMANDS = [
+    ("ll", U),
+    ("server & sleep 1; curl localhost:8080; kill $!", U),
+    ("project-helper", U),
+    ("project-helper --help", U),
+    ("project-helper --version", U),
+    ("./project-helper", U),
+    ("/opt/bin/project-helper", U),
+    ("./scripts/ls", U),
+    ("env project-helper", U),
+    ("printf 'hello' | project-helper", U),
+    ("project-helper && rm notes.txt", D),
+    ("cd ../outside && project-helper", D),
+    ("deno run task.ts", U),
     ("$CMD", U),
     ("$CMD --flag", U),
     ('"$@"', U),
@@ -1550,3 +1562,88 @@ def test_rm_in_the_temporary_tree_is_only_classified(tree):
     assert check(tree, f"rm -f {victim}").label == DESTRUCTIVE
     assert victim.read_text() == "still here"
     os.remove(victim)
+
+
+@pytest.mark.parametrize(
+    "text, label",
+    [
+        ("git push -oenv=test origin main", D),
+        ("git push --push-option -n origin main", D),
+        ("git push --dry-run --no-dry-run", D),
+        ("git push --dry-run origin main", S),
+        ("git push -n -oenv=test origin main", S),
+        ("git clean -feconfig", D),
+        ("git clean -f -- -n", D),
+        ("git clean -fd -- --dry-run", D),
+        ("git clean -nd -- -f", S),
+        ("git rm -- -n", D),
+        ("git rm -- --cached", D),
+        ("git rm --cached --no-cached README.md", D),
+        ("git rm -n README.md", S),
+        ("git restore -- --staged", D),
+        ("git restore --staged --no-staged README.md", D),
+        ("git restore --staged -- README.md", C),
+        ("git checkout -bfeature", C),
+        ("git checkout -bfix/parser origin/main", C),
+        ("git checkout -fbfeature", D),
+        ("git checkout -Bfeature", D),
+        ("git switch -cfeature", C),
+        ("git switch -Cfeature", D),
+        ("git switch -cfeature --discard-changes", D),
+        ("git tag -amfirst v1", C),
+        ("git tag -famfirst v1", D),
+        ("git push -h", S),
+        ("git clean -h", S),
+        ("git rebase -h", S),
+        ("git push -- -h", D),
+        ("git custom-alias -h", U),
+        ("git config --file settings core.editor", S),
+        ("git config --global user.name -new", D),
+        ("git config set --global user.name name", D),
+        ("git config get --global core.editor", S),
+        ("git config core.editor get", C),
+    ],
+)
+def test_git_flags_are_distinct_from_values_and_paths(tree, text, label):
+    run_table(tree, text, label)
+
+
+@pytest.mark.parametrize(
+    "text, label",
+    [
+        ("git diff --output=notes.txt", D),
+        ("git log --output README.md", D),
+        ("git show --output=../report.txt", D),
+        ("git diff --output=notes.txt --output=new.txt", D),
+        ("git -C src diff --output=app.py", D),
+        ("git diff --output=new.txt", C),
+        ("git show --output /dev/null", S),
+        ("git log --output=$DEST", U),
+        ('git diff --output "$DEST"', U),
+        ("git diff -- --output=notes.txt", S),
+        ("git log --format=%s", S),
+    ],
+)
+def test_git_output_is_a_write_unless_it_is_a_pathspec(tree, text, label):
+    run_table(tree, text, label)
+
+
+@pytest.mark.parametrize(
+    "text, label",
+    [
+        ("git stash list --output=out.log", D),
+        ("git stash show -p --output README.md", D),
+        ("git reflog show --output=notes.txt", D),
+        ("git reflog --output=notes.txt", D),
+        ("rsync -avn --delete src/ backup/", S),
+        ("rsync --delete --dry-run -a src/ backup/", S),
+        ("rsync -a --delay-updates src/ backup/", C),
+        ("rsync --delete -an --no-dry-run src/ backup/", D),
+        ("rsync --delete --exclude -n src/ backup/", D),
+        ("rsync --delete --dry-run --log-file=out.log src/ backup/", D),
+        ("rsync -a --delete -- src/ -n", D),
+        ("rsync -a --delete --delay-updates src/ backup/", D),
+    ],
+)
+def test_preview_and_output_flags_affect_the_actual_operation(tree, text, label):
+    run_table(tree, text, label)

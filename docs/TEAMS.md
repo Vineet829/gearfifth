@@ -130,28 +130,15 @@ the result reports a partial outcome. Inspect the applied paths before retrying.
 An explicit retry recognizes files already at the proposed revision and avoids
 writing them again. It does not overwrite unrelated changes.
 
-The shared request allowance is bounded by both `teams.max_requests` and the
-parent task's remaining turn budget. A model-initiated team reserves one request
-for the parent's final response. Subagents never receive multiplied independent
-allowances. Compaction calls use the same allowance. Provider retries retain
-their native usage and incomplete-usage markers; they follow the existing
-logical-call turn-limit semantics, rather than being counted as separate turns.
+The team shares the parent task's remaining request budget, subject to
+`teams.max_requests`. Allow room for the parent's final response.
+A request that starts can count even if it fails. Missing provider usage
+stays unknown. See [usage accounting](USAGE_ACCOUNTING.md#python-subagent-dispatch).
 
-Profile activation is rechecked immediately before dispatch, including after
-budget persistence or waiting for a shared provider connection. A reservation
-that is provably never dispatched is returned to the shared and profile budgets.
-Other waiting subagents can use it. The scheduler waits for active reservations to
-settle before declaring pending subagents out of requests. A real provider failure
-still counts, even if it reports no usage; interrupted or unrecorded dispatches
-remain unknown. See [usage accounting](USAGE_ACCOUNTING.md#python-subagent-dispatch).
-
-Team manifests and child logs are private session storage. The session journal
-binds each manifest to its content hash, and the previous committed version is
-retained across an interrupted save. On resume, status inspection never reruns a
-subagent or a file write. Explicit integration can recover proposals from completed
-subagents while identifying unfinished subagents. Reserved requests whose usage was
-not recorded remain unknown. Forked sessions cannot reach the original session's
-private team state.
+Team proposals and logs belong to the original session. After an interruption,
+inspect `/team status ID` before integrating completed proposals. Inspecting a
+status never reruns a subagent or reapplies a change. Forked sessions cannot
+access the original session's private team state.
 
 The reusable interface is:
 
@@ -164,8 +151,3 @@ Frontends can provide `provider_factory` to construct independent subagent model
 connections. Embedders providing only one provider get serialized access to that
 provider; file work can still proceed concurrently. Use the cancellation event
 and await the active operation before closing its session.
-
-This capability has deterministic tests for isolation, permission changes,
-approvals, budgets, usage, conflicts, recovery and undo. Those tests do not prove
-that teams use fewer model tokens or produce better answers than a single agent;
-that requires real-model, whole-task evaluation.

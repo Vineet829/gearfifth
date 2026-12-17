@@ -90,9 +90,3 @@ not run for a team subagent's edits of its copies, for internal memory, planning
 subagent coordination (`task`, `team`, `agents`, `skill`, notes), or for the TDD change
 check, which reruns the registered test command after its first run went through
 `shell`.
-
-Validation: `tests/python/test_hooks.py` and `test_hook_integration.py` exercise
-real child processes, required/optional failures, timeouts, cancellation, missing
-or changed approvals, environment filtering and durable crash recovery.
-`test_hook_integration.py::test_every_tool_execution_path_is_listed` fails when a new
-tool-execution path is added without a hook test.

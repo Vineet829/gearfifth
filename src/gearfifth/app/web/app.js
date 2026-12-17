@@ -24,6 +24,11 @@ const state = {
 };
 const activity = new ActivityPanel({
   el, icon, iconButton, send, fit, tip, plural, stateBox, openMenu, keycap: key, outputBox: output, app: state,
+  openChange: (path) => {
+    send({ type: "change", path });
+    // Use the same tab transition so returning restores the task and prompt.
+    document.getElementById("work-tab-changes").click();
+  },
   inConversation, reveal: showInConversation, review: showQuestion, focusComposer: () => composer.area.focus({ preventScroll: true }),
   leave: leaveWork,
 });
@@ -84,6 +89,8 @@ const PATHS = {
   refresh: ["M20 11a8 8 0 1 0-2.3 5.7", "M20 5v6h-6"],
   mode: ["M4 6h16", "M4 12h10", "M4 18h6"],
   panel: ["M4 5h16v14H4z", "M14.5 5v14"],
+  widen: ["M3 12h18", "M8 7l-5 5 5 5", "M16 7l5 5-5 5"],
+  narrow: ["M2 12h7m6 0h7", "M5 8l4 4-4 4", "M19 8l-4 4 4 4"],
   undo: ["M9 14L4 9l5-5", "M4 9h10.5a5.5 5.5 0 0 1 0 11H11"],
   strict: ["M12 3l7 3v5c0 5-3 8-7 10c-4-2-7-5-7-10V6z", "M9 12l2 2l4-4"],
   tdd: ["M9 3h6", "M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3", "M7.5 15h9"],
@@ -804,7 +811,7 @@ function renderAssistant(item) {
   const node = el("div", "item assistant-item");
   const body = el("div", "answer");
   body.tabIndex = -1;
-  renderBlocks(body, item.blocks, memoryFor(item.id));
+  renderBlocks(body, shownBlocks(item), memoryFor(item.id));
   if (item.streaming) caretHost(body).appendChild(el("span", "caret"));
   node.appendChild(body);
   if (item.sources) node.appendChild(renderSources(item.sources));
@@ -892,6 +899,161 @@ function undoButton(item, iconOnly) {
 }
 
 // The actions row shows under the last reply, unless the person has written since.
+// ------------------------------------------------------------------ streaming at an even pace
+
+// A reply that streams is drawn at an even pace: each piece that arrives is shown
+// over the next REVEAL_MS instead of at once, so text flows in rather than jumping
+// in lumps. Without motion, text shows as it arrives.
+const REVEAL_MS = 180;
+const reveal = new Map(); // reply id -> { shown, total, rate }: characters, characters per ms
+let revealFrame = 0;
+let revealAt = 0;
+
+function spanChars(items) {
+  let count = 0;
+  for (const span of items || []) count += span.text.length;
+  return count;
+}
+
+// A line of code counts one more, for its line break.
+function blockChars(blocks) {
+  let count = 0;
+  for (const block of blocks || []) {
+    if (block.kind === "paragraph" || block.kind === "heading") count += spanChars(block.spans);
+    else if (block.kind === "code") for (const line of block.lines) { count += 1; for (const [text] of line) count += text.length; }
+    else if (block.kind === "list") for (const item of block.items) count += blockChars(item);
+    else if (block.kind === "quote") count += blockChars(block.children);
+    else if (block.kind === "table") for (const row of block.rows) for (const cell of row) count += spanChars(cell);
+    else count += 1;
+  }
+  return count;
+}
+
+function cutSpans(items, left) {
+  const kept = [];
+  for (const span of items || []) {
+    if (left <= 0) break;
+    kept.push(span.text.length <= left ? span : { ...span, text: span.text.slice(0, left) });
+    left -= span.text.length;
+  }
+  return { spans: kept, left: Math.max(0, left) };
+}
+
+// The first ``left`` characters of the blocks, in the same blocks: a code block that
+// is cut is still arriving, and a table keeps its columns.
+function cutBlocks(blocks, left) {
+  const kept = [];
+  for (const block of blocks || []) {
+    if (left <= 0) break;
+    const size = blockChars([block]);
+    if (size <= left) { kept.push(block); left -= size; continue; }
+    if (block.kind === "paragraph" || block.kind === "heading") {
+      kept.push({ ...block, spans: cutSpans(block.spans, left).spans });
+    } else if (block.kind === "code") {
+      const lines = [];
+      for (const line of block.lines) {
+        if (left <= 0) break;
+        left -= 1;
+        const row = [];
+        for (const [text, role] of line) {
+          if (left <= 0) break;
+          row.push([text.slice(0, left), role]);
+          left -= text.length;
+        }
+        lines.push(row);
+      }
+      kept.push({ ...block, lines, closed: false });
+    } else if (block.kind === "list") {
+      const items = [];
+      for (const item of block.items) {
+        if (left <= 0) break;
+        const cut = cutBlocks(item, left);
+        items.push(cut.blocks);
+        left = cut.left;
+      }
+      kept.push({ ...block, items });
+    } else if (block.kind === "quote") {
+      kept.push({ ...block, children: cutBlocks(block.children, left).blocks });
+    } else if (block.kind === "table") {
+      const rows = [];
+      for (const row of block.rows) {
+        if (left <= 0) break;
+        rows.push(row.map((cell) => { const cut = cutSpans(cell, left); left = cut.left; return cut.spans; }));
+      }
+      kept.push({ ...block, rows });
+    }
+    left = 0; // the text shown ends inside this block
+  }
+  return { blocks: kept, left };
+}
+
+function shownBlocks(item) {
+  const entry = item.streaming && reveal.get(item.id);
+  return entry && entry.shown < entry.total ? cutBlocks(item.blocks, Math.floor(entry.shown)).blocks : item.blocks;
+}
+
+// A reply changed: what had arrived before stays shown, the rest comes in over
+// REVEAL_MS. A reply first seen while it streams (a session opened mid-task) starts
+// where it is, without showing its text again.
+function pace(item, before) {
+  if (item.kind !== "assistant") return;
+  if (!item.streaming || !motion()) { reveal.delete(item.id); return; }
+  const total = blockChars(item.blocks);
+  const entry = reveal.get(item.id) || { shown: before ? blockChars(before.blocks) : total };
+  entry.total = total;
+  entry.shown = Math.min(entry.shown, total);
+  entry.rate = (total - entry.shown) / REVEAL_MS;
+  reveal.set(item.id, entry);
+  if (entry.shown < total && !revealFrame) revealFrame = requestAnimationFrame(revealTick);
+}
+
+function revealTick(now) {
+  revealFrame = 0;
+  if (!motion()) {
+    const ids = [...reveal.keys()];
+    reveal.clear();
+    revealAt = 0;
+    for (const id of ids) redrawReply(id);
+    stickToEnd();
+    return;
+  }
+  // A window that was hidden comes back without a jump: at most 100 ms per frame.
+  const step = revealAt ? Math.min(now - revealAt, 100) : 1000 / 60;
+  let more = false;
+  for (const [id, entry] of reveal) {
+    if (entry.shown >= entry.total) continue;
+    entry.shown = Math.min(entry.total, entry.shown + Math.max(1, entry.rate * step));
+    redrawReply(id);
+    if (entry.shown < entry.total) more = true;
+  }
+  if (more) {
+    revealAt = now;
+    revealFrame = requestAnimationFrame(revealTick);
+  } else {
+    revealAt = 0;
+  }
+  // The reveal already animates this frame. A second animation would trail
+  // the last line, especially while several chunks arrive together.
+  if (state.follow) {
+    const node = thread();
+    node.scrollTop = node.scrollHeight;
+  } else showLatest(true);
+}
+
+// Only the reply is drawn again, keeping its place as the last reply and the focus.
+function redrawReply(id) {
+  const item = state.byId.get(id);
+  const old = nodes.get(id);
+  if (!item || !old) return;
+  const fresh = render(item);
+  fresh.dataset.id = id;
+  if (old.classList.contains("last")) fresh.classList.add("last");
+  const focus = focusPlace(old);
+  old.replaceWith(fresh);
+  nodes.set(id, fresh);
+  if (focus) focusAgain(fresh, focus);
+}
+
 function markLast() {
   for (const node of column().querySelectorAll(".assistant-item.last")) node.classList.remove("last");
   for (let index = state.items.length - 1; index >= 0; index--) {
@@ -1352,7 +1514,7 @@ function waitingRow() {
   if (!text) return;
   const words = el("div", "words");
   words.appendChild(el("div", "", text.replace(" · ", held ? " " : "… ")));
-  if (state.status.waiting_long) words.appendChild(el("div", "hint", "The model server may be busy or loading the model. Esc stops the task."));
+  if (state.status.waiting_long) words.appendChild(el("div", "hint", "The model server may be busy or loading the model. Press Esc from the message box to stop."));
   node.append(state.status.waiting_long ? stateMark("waiting", true) : gearSign(), words);
 }
 
@@ -1411,62 +1573,103 @@ setInterval(() => {
 
 // ------------------------------------------------------------------ the frame
 
-// The sidebar: a rail of icons, and beside it the folder, a New session row, the
-// search and the folder's sessions by time.
+// One session column. In narrow windows the header becomes a vertical toolbar
+// and the Sessions button opens the same list over the conversation.
 function renderSidebar() {
   const side = document.getElementById("sidebar");
   side.replaceChildren();
   const rail = el("nav", "rail");
   rail.setAttribute("aria-label", "Gear Fifth");
-  rail.appendChild(mark());
+  const brand = el("div", "brand");
+  brand.append(mark(), el("span", "wordmark", "Gear Fifth"));
+  rail.appendChild(brand);
+  const toggle = iconButton("list", "Sessions", "", () => listOver(toggle.getAttribute("aria-expanded") !== "true"), "sessions");
+  toggle.setAttribute("aria-controls", "session-list");
+  toggle.setAttribute("aria-expanded", "false");
+  rail.appendChild(toggle);
   rail.appendChild(iconButton("new", "New session", keysFor("newSession"), () => send({ type: "new_session" }), "new"));
   rail.appendChild(iconButton("search", "Search sessions", keysFor("search"), () => openPanel("search"), "find"));
-  rail.appendChild(iconButton("list", "Sessions", "", () => listOver(!document.getElementById("app").classList.contains("list-over")), "sessions"));
   rail.appendChild(el("span", "grow"));
-  rail.appendChild(iconButton("settings", "Settings", keysFor("settings"), () => openSettings()));
+  const settingsButton = () => iconButton("settings", "Settings", keysFor("settings"), () => openSettings(), "settings-button");
+  rail.appendChild(settingsButton());
   rail.appendChild(iconButton("sidebar", "Hide the sidebar", keysFor("sidebar"), () => setSidebar(false), "hide"));
   side.appendChild(rail);
   const column = el("div", "list");
-  const head = el("div", "list-head");
+  column.id = "session-list";
+  const footer = el("div", "workspace");
   const folder = el("button", "folder");
-  folder.append(icon("folder", "small"), el("span", "name"), icon("down", "small caret-down"));
+  folder.setAttribute("aria-haspopup", "menu");
+  folder.setAttribute("aria-expanded", "false");
+  folder.append(icon("folder"), el("span", "name"), icon("down", "small caret-down"));
   folder.addEventListener("click", () => (folder.classList.contains("menu-open") ? closeMenus() : folderMenu(folder)));
-  head.appendChild(folder);
-  column.appendChild(head);
+  footer.append(folder, settingsButton());
   const fresh = el("button", "side-action new-session");
-  fresh.append(icon("new", "small"), el("span", "label", "New session"), el("span", "keys", keysFor("newSession")));
+  fresh.append(icon("new"), el("span", "label", "New session"), el("kbd", "keys", keysFor("newSession")));
   fresh.addEventListener("click", () => { listOver(false); send({ type: "new_session" }); });
   column.appendChild(fresh);
   const search = el("label", "search");
-  search.appendChild(icon("search", "small"));
+  search.appendChild(icon("search"));
+  const list = el("div", "scroll");
+  list.id = "sessions";
   const field = el("input");
   field.placeholder = "Search sessions";
   field.setAttribute("aria-label", "Search sessions");
   field.value = state.query || "";
-  const keys = el("span", "keys", keysFor("search"));
-  field.addEventListener("input", () => { state.query = field.value; renderSessions(); clear.hidden = !field.value; keys.hidden = Boolean(field.value); });
-  field.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && field.value) { event.preventDefault(); event.stopPropagation(); field.value = ""; field.dispatchEvent(new Event("input")); }
+  const keys = el("kbd", "keys", keysFor("search"));
+  const clear = iconButton("x", "Clear the search", "Esc", () => {
+    field.value = "";
+    field.dispatchEvent(new Event("input"));
+    field.focus();
+  }, "clear");
+  let beforeSearch = 0;
+  field.addEventListener("input", () => {
+    if (!state.query) beforeSearch = list.scrollTop;
+    state.query = field.value;
+    clear.hidden = !field.value;
+    keys.hidden = Boolean(field.value);
+    renderSessions();
+    list.scrollTop = field.value ? 0 : beforeSearch;
   });
-  const clear = iconButton("x", "Clear the search", "Esc", () => { field.value = ""; field.dispatchEvent(new Event("input")); field.focus(); }, "clear");
   clear.hidden = !field.value;
   keys.hidden = Boolean(field.value);
   search.append(field, keys, clear);
-  column.appendChild(search);
-  const list = el("div", "scroll");
-  list.id = "sessions";
-  column.appendChild(list);
+  field.setAttribute("aria-controls", list.id);
+  side.onkeydown = (event) => {
+    if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+    const row = event.target.closest(".session");
+    const searchFocused = search.contains(event.target);
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (searchFocused && field.value) clear.click();
+      else if (row && field.value) field.focus();
+      else composer.area.focus({preventScroll: true});
+      return;
+    }
+    if ((!row && !searchFocused) || !["ArrowDown", "ArrowUp"].includes(event.key)) return;
+    event.preventDefault();
+    const rows = [...list.querySelectorAll(".session")];
+    const index = rows.indexOf(row);
+    if (event.key === "ArrowUp" && index <= 0) {
+      field.focus();
+      return;
+    }
+    const next = rows[index + (event.key === "ArrowDown" ? 1 : -1)];
+    next?.focus({preventScroll: true});
+    next?.scrollIntoView({block: "nearest"});
+  };
+  column.append(search, list, footer);
   side.appendChild(column);
   renderFolder();
   renderSessions();
 }
 
-// The folder: its name over the sessions (its full path in its tooltip and menu),
+// The folder: its name below the sessions (its full path in its tooltip and menu),
 // and the strip over the message box.
 function renderFolder() {
   const full = state.status.folder_path || state.status.folder || "";
   const name = (state.status.folder || "").split("/").filter(Boolean).pop() || "";
-  const head = document.querySelector("#sidebar .list-head .folder");
+  const head = document.querySelector("#sidebar .workspace .folder");
   if (head) {
     head.querySelector(".name").textContent = name || "No folder";
     tip(head, full || "No folder is open");
@@ -1480,9 +1683,13 @@ function renderFolder() {
 function folderMenu(anchor) {
   const full = state.status.folder_path || state.status.folder || "";
   anchor.classList.add("menu-open");
+  anchor.setAttribute("aria-expanded", "true");
   openMenu({
-    anchor, placement: "down", title: full || "No folder is open", titleClass: "path",
-    onClose: () => anchor.classList.remove("menu-open"),
+    anchor, placement: "up", title: full || "No folder is open", titleClass: "path",
+    onClose: () => {
+      anchor.classList.remove("menu-open");
+      anchor.setAttribute("aria-expanded", "false");
+    },
     entries: [
       { title: "Open another folder…", icon: "folder", hint: keysFor("folder"), run: () => send({ type: "choose_folder" }) },
       { title: "Copy the folder's path", icon: "copy", disabled: !full, run: () => send({ type: "copy", text: full }) },
@@ -1566,7 +1773,7 @@ function titleDifference(name, other, common) {
 function splitSessionTitle({node, width, context, detail, rest, changed, qualifier, isId}, meter) {
   const measured = text => meter.measureText(text).width;
   const separator = isId ? "·" : "…";
-  const room = width - measured(separator) - 20; // include the action button's hover clearance
+  const room = width - measured(separator) - 12; // Two gaps and rounding at non-integer zoom.
   const words = context.match(/[\p{L}\p{M}\p{N}]+/gu) || [];
   let lead = qualifier || words[0] || "";
   if (changed && measured(detail) > room) detail = changed;
@@ -1597,6 +1804,49 @@ function splitSessionTitle({node, width, context, detail, rest, changed, qualifi
   if (lead) label.unshift(el("span", "session-context", lead));
   node.replaceChildren(...label);
   node.dataset.cut = "1";
+}
+
+// A search may match words beyond the ellipsis, or the ID instead of the title.
+// Keep the usual distinguishing text when it already contains the match.
+function showSessionMatch({node, width}, query, meter) {
+  const parts = node.children.length ? [...node.children] : [node];
+  const visible = parts.find(part => part.textContent.toLowerCase().includes(query));
+  if (visible && meter.measureText(visible.textContent).width <= width + 1) {
+    visible.replaceChildren(marked(visible.textContent, query));
+    return;
+  }
+  const title = node.dataset.words;
+  const isId = !title.toLowerCase().includes(query);
+  const source = isId ? node.parentElement.dataset.session : title;
+  const start = source.toLowerCase().indexOf(query);
+  if (start < 0) return;
+  const end = start + query.length;
+  const hit = source.slice(start, end);
+  const after = source.slice(end).match(/^\S*/u)[0];
+  const before = source.slice(0, start).match(/\S*$/u)[0];
+  let detail = before + hit + after;
+  let context = source.slice(0, start - before.length).trim();
+  if (isId) context = title;
+  else {
+    // Keep nearby words, with room for the opening of the title before the ellipsis.
+    const words = context.split(/\s+/);
+    while (words.length > 1) {
+      const longer = words.at(-1) + " " + detail;
+      if (meter.measureText(longer).width > width * 0.58) break;
+      detail = longer;
+      words.pop();
+    }
+    context = words.join(" ");
+  }
+  splitSessionTitle({
+    node, width, isId, context, detail, changed: hit, rest: source.slice(end + after.length).trim(),
+  }, meter);
+  const tail = node.querySelector(".session-detail");
+  tail.replaceChildren(marked(tail.textContent, query));
+  if (isId) {
+    node.parentElement.setAttribute("aria-description", source);
+    fit(node, title + " · " + source);
+  }
 }
 
 function fitTitles() {
@@ -1662,6 +1912,8 @@ function fitTitles() {
     }
     for (const cue of group) splitSessionTitle(cue, meter);
   }
+  const query = (state.query || "").trim().toLowerCase();
+  if (query) for (const box of visible) showSessionMatch(box, query, meter);
 }
 
 function sessionButton(row) {
@@ -1671,23 +1923,29 @@ function sessionButton(row) {
   button.tabIndex = 0;
   button.setAttribute("role", "button");
   button.dataset.session = row.id;
+  if (current) button.setAttribute("aria-current", "true");
   const name = sessionTitle(row);
   button.setAttribute("aria-label", name + (current ? ", open" : "") + (live in LIVE ? `, ${LIVE[live].toLowerCase()}` : ""));
   const title = fit(el("span", "title", name), `${name} · ${plural(row.tasks || 0, "task")}`);
   title.dataset.words = name;
+  const trailing = el("span", "session-meta");
   button.appendChild(title);
+  // A live status stays readable while the actions take the timestamp's place.
   if (live === "running") button.appendChild(tip(gearSign("turning"), LIVE.running));
   else if (live in LIVE) button.appendChild(tip(stateMark(live, true), LIVE[live]));
+  button.appendChild(trailing);
   if (live !== "running" && live !== "waiting") {
     if (row.modified) {
       const when = el("span", "meta", rowTime(row.modified));
       when.dataset.modified = row.modified;
-      button.appendChild(when);
+      trailing.appendChild(when);
     } else if (row.when) {
-      button.appendChild(el("span", "meta", row.when));
+      trailing.appendChild(el("span", "meta", row.when));
     }
   }
   const more = iconButton("more", "Session actions", "", () => sessionMenu(row, more), "more-actions");
+  more.setAttribute("aria-haspopup", "menu");
+  more.setAttribute("aria-label", "Actions for " + name);
   button.appendChild(more);
   const open = () => { listOver(false); send({ type: "open_session", id: row.id }); };
   button.addEventListener("click", open);
@@ -1718,12 +1976,18 @@ function renderSessions() {
     return;
   }
   const query = (state.query || "").trim().toLowerCase();
-  const rows = sessions.rows.filter((row) => !query || row.title.toLowerCase().includes(query) || row.id.includes(query));
-  let day = "";
+  const rows = sessions.rows.filter((row) => !query
+    || sessionTitle(row).toLowerCase().includes(query) || row.id.toLowerCase().includes(query));
+  let group;
   for (const row of rows) {
     const label = row.modified ? dayOf(row.modified) : "Older";
-    if (label !== day) { day = label; list.appendChild(el("div", "day", label)); }
-    list.appendChild(sessionButton(row));
+    if (group?.dataset.day !== label) {
+      group = el("div", "session-group");
+      group.dataset.day = label;
+      group.appendChild(el("h3", "day", label));
+      list.appendChild(group);
+    }
+    group.appendChild(sessionButton(row));
   }
   if (rows.length) {
     fitTitles();
@@ -1740,7 +2004,7 @@ function renderSessions() {
     emptyList(list, "Sessions could not be listed", "The list of this folder's sessions did not load.", again);
   } else if (query) {
     const clear = el("button", "link-button", "Clear the search");
-    clear.addEventListener("click", () => { const field = document.querySelector("#sidebar .search input"); field.value = ""; field.dispatchEvent(new Event("input")); field.focus(); });
+    clear.addEventListener("click", () => document.querySelector("#sidebar .search .clear").click());
     emptyList(list, "No session matches", `Nothing here mentions “${state.query.trim()}”.`, clear);
   } else {
     emptyList(list, "No sessions here yet", "A session you start in this folder is listed here.");
@@ -1790,7 +2054,7 @@ function renderTopbar() {
   if (again) again.focus({ preventScroll: true });
 }
 
-function ringFigure(ratio, size, stroke) {
+function ringFigure(ratio, size, stroke, usage = ratio) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   const r = size / 2 - stroke;
   svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
@@ -1800,7 +2064,7 @@ function ringFigure(ratio, size, stroke) {
   for (const [k, v] of Object.entries({ cx: size / 2, cy: size / 2, r, fill: "none", stroke: "var(--line-strong)", "stroke-width": stroke })) track.setAttribute(k, v);
   const used = document.createElementNS("http://www.w3.org/2000/svg", "circle");
   const length = 2 * Math.PI * r;
-  const colour = ratio >= 0.9 ? "var(--red)" : ratio >= 0.7 ? "var(--amber)" : "var(--accent)";
+  const colour = usage >= 0.9 ? "var(--red)" : usage >= 0.7 ? "var(--amber)" : "var(--accent)";
   for (const [k, v] of Object.entries({ cx: size / 2, cy: size / 2, r, fill: "none", stroke: colour, "stroke-width": stroke, "stroke-linecap": "round", "stroke-dasharray": `${Math.max(0.5, length * ratio)} ${length}`, transform: `rotate(-90 ${size / 2} ${size / 2})` })) used.setAttribute(k, v);
   svg.append(track, used);
   return svg;
@@ -1873,11 +2137,11 @@ function buildComposer() {
   const back = el("button", "chip back");
   tip(back, "Back to the mode you were in, as /docs does");
   back.addEventListener("click", () => send({ type: "leave_docs" }));
-  // The context the last task used: a small ring; the work panel has the rest.
+  // The context the last task used: a small ring; click for details.
   const context = el("button", "chip context");
   context.dataset.key = "context";
   context.hidden = true;
-  context.addEventListener("click", () => send({ type: "work", view: "usage" }));
+  context.addEventListener("click", openContext);
   context.addEventListener("mousedown", (event) => event.preventDefault());
   row.append(mode, back, auto, el("span", "grow"), context, model, sendButton);
   box.appendChild(row);
@@ -1999,7 +2263,7 @@ function renderComposer() {
 }
 
 // The context ring: the share of the model's window the last task used (or its
-// size, when the window is not known); a click opens the panel's usage view.
+// size, when the window is not known); a click opens the context report.
 function renderContext() {
   const button = composer.context;
   const tokens = state.status.context_tokens;
@@ -2008,7 +2272,7 @@ function renderContext() {
   const windowSize = state.status.context_window;
   const ratio = windowSize ? Math.min(1, tokens / windowSize) : 0;
   const words = windowSize ? `Context used by the last task: ${tokens.toLocaleString()} of ${windowSize.toLocaleString()} tokens` : `Context used by the last task: ${tokens.toLocaleString()} tokens`;
-  tip(button, words + " · show the usage");
+  tip(button, words + " · show context details");
   button.setAttribute("aria-label", words);
   // A ring only where the window is known; the count in the terminal's words
   // (presentation.token_words): "3.4k of 1M tokens", or "1.3k tokens".
@@ -2058,7 +2322,7 @@ function modeMenu(anchor) {
 // Auto; Sandbox is chosen here by name.
 const APPROVALS = {
   ask: { title: "Ask", sub: "Asks before every change or command", icon: "shield" },
-  auto: { title: "Auto", sub: "Runs on this computer; asks only before destructive actions", icon: "bolt" },
+  auto: { title: "Auto", sub: "Runs locally and asks about destructive or unknown actions", icon: "bolt" },
   sandbox: { title: "Sandbox", sub: "Never asks; commands run in the OS sandbox, which can change only this folder", icon: "sandbox" },
 };
 const NEXT_APPROVAL = { ask: "auto", auto: "ask", sandbox: "ask" };
@@ -2304,7 +2568,7 @@ function openMenu(options) {
 }
 
 document.addEventListener("pointerdown", (event) => {
-  if (!event.target.closest(".menu") && !event.target.closest(".chip.menu-open") && !event.target.closest(".more-actions")) closeMenus();
+  if (!event.target.closest(".menu") && !event.target.closest(".chip.menu-open, .workspace .folder.menu-open") && !event.target.closest(".more-actions")) closeMenus();
 });
 
 // After a choice in a menu the focus goes back where the person was: to the box
@@ -2436,13 +2700,32 @@ function renderStart() {
 
 const thread = () => document.getElementById("thread");
 
+// While it follows, the view glides to the new end: each frame it moves part of the
+// way. A screen or more to go (a session opening, a long output arriving) and no
+// motion move it at once.
+const GLIDE = 0.35;
+let glideFrame = 0;
 function stickToEnd() {
-  if (state.follow) {
-    const node = thread();
+  if (!state.follow) { showLatest(true); return; }
+  const node = thread();
+  if (!motion() || node.scrollHeight - node.clientHeight - node.scrollTop > node.clientHeight) {
     node.scrollTop = node.scrollHeight;
-  } else {
-    showLatest(true);
+    return;
   }
+  if (!glideFrame) glideFrame = requestAnimationFrame(glide);
+}
+
+function glide() {
+  glideFrame = 0;
+  const node = thread();
+  if (!state.follow || !node) return;
+  const left = node.scrollHeight - node.clientHeight - node.scrollTop;
+  if (left < 1) return;
+  const before = node.scrollTop;
+  node.scrollTop = before + Math.max(1, left * GLIDE);
+  // Less than a device pixel left: the end, at once.
+  if (node.scrollTop === before) { node.scrollTop = node.scrollHeight; return; }
+  glideFrame = requestAnimationFrame(glide);
 }
 
 function showLatest(shown) {
@@ -2464,16 +2747,16 @@ function showLatest(shown) {
 function goToLatest() {
   hideTip();
   state.follow = true;
-  thread().scrollTo({ top: thread().scrollHeight, behavior: motion() ? "smooth" : "auto" });
+  stickToEnd();
   showLatest(false);
 }
 
-// Only the person stops the view from following the end: a wheel or a key that
-// moves up, or a drag of the scroll bar. The page's own scrolling never does, so
-// a reply that grows fast cannot leave the view behind.
+// Follow only while the reader stays at the end. Focusing a control or
+// scrolling a work summary into view can move up without a wheel event.
 let moving = null;
 function watchScroll() {
   const node = thread();
+  let lastTop = node.scrollTop, lastHeight = node.scrollHeight;
   const leave = () => { state.follow = false; };
   node.addEventListener("wheel", (event) => { if (event.deltaY < 0) leave(); }, { passive: true });
   node.addEventListener("keydown", (event) => {
@@ -2483,8 +2766,13 @@ function watchScroll() {
   window.addEventListener("pointerup", () => { node.dragging = false; });
   node.addEventListener("scroll", () => {
     const atEnd = node.scrollTop + node.clientHeight >= node.scrollHeight - 48;
+    // A collapsing item can also move the viewport up. Only treat upward
+    // movement in an unchanged layout as a request to interrupt the glide.
+    const movedUp = node.scrollTop < lastTop && node.scrollHeight === lastHeight;
+    lastTop = node.scrollTop;
+    lastHeight = node.scrollHeight;
     if (atEnd) state.follow = true;
-    else if (node.dragging) state.follow = false;
+    else if (node.dragging || movedUp) leave();
     showLatest(!state.follow && !atEnd);
     node.classList.add("moving");
     clearTimeout(moving);
@@ -2602,6 +2890,7 @@ function receive(text) {
       state.models = message.models;
       state.items = message.items;
       state.byId.clear();
+      reveal.clear();
       nodes.clear();
       column().replaceChildren();
       waitingRow();
@@ -2617,14 +2906,21 @@ function receive(text) {
         }).observe(dock);
       }
       composer.area.value = message.draft || "";
-      renderSidebar();
+      // Keep the input, its native selection and any composition across state refreshes.
+      if (document.querySelector("#sidebar .search input")) {
+        renderFolder();
+        renderSessions();
+      } else renderSidebar();
       renderTopbar();
       renderComposer();
       renderStart();
       renderWork();
       waitingRow();
       watchQuestions();
-      requestAnimationFrame(() => { thread().scrollTop = thread().scrollHeight; composer.area.focus(); });
+      requestAnimationFrame(() => {
+        thread().scrollTop = thread().scrollHeight;
+        if (!document.activeElement.closest("#sidebar, #work, .menu, #overlay, .question")) composer.area.focus();
+      });
       break;
     }
     case "theme":
@@ -2657,6 +2953,7 @@ function receive(text) {
         if (before && before.received) message.item.received = before.received;
         if (index >= 0) state.items[index] = message.item;
         state.byId.set(message.item.id, message.item);
+        pace(message.item, before);
         rerender(message.item.id);
         // A reply that stops streaming with its outcome already after it.
         const after = message.item.kind === "assistant" ? outcomeAfter(message.item) : null;
@@ -2664,12 +2961,14 @@ function receive(text) {
       } else if (message.op === "remove") {
         state.items = state.items.filter((entry) => entry.id !== message.id);
         state.byId.delete(message.id);
+        reveal.delete(message.id);
         const node = nodes.get(message.id);
         if (node) node.remove();
         nodes.delete(message.id);
       } else if (message.op === "reset") {
         state.items = [];
         state.byId.clear();
+        reveal.clear();
         nodes.clear();
         column().replaceChildren();
         waitingRow();
@@ -2688,6 +2987,7 @@ function receive(text) {
     }
     case "status":
       state.status = message.status;
+      renderContextReport();
       renderFolder();
       renderTopbar();
       renderComposer();
@@ -2805,7 +3105,7 @@ document.addEventListener("keydown", (event) => {
   } else if (event.key === "Escape" && document.getElementById("app").classList.contains("overlay-work")) {
     event.preventDefault();
     send({ type: "work_close" });
-  } else if (event.key === "Escape" && !event.target.closest(".question") && event.target !== composer?.area && !event.target.closest("input")) {
+  } else if (event.key === "Escape" && !event.target.closest(".question, #work, input") && event.target !== composer?.area) {
     if (!event.repeat) send({ type: "stop" });
   } else if ((event.metaKey || event.ctrlKey) && event.key === "ArrowDown" && !event.target.closest("textarea, input")) {
     event.preventDefault();
@@ -2920,18 +3220,23 @@ function openPanel(what) {
 // elsewhere.
 function listOver(open) {
   const app = document.getElementById("app");
-  app.classList.toggle("list-over", open && app.classList.contains("folded"));
-  if (open && app.classList.contains("list-over")) requestAnimationFrame(fitTitles);
-  document.querySelector("#sidebar .rail .sessions")?.classList.toggle("on", app.classList.contains("list-over"));
+  const shown = open && app.classList.contains("folded");
+  app.classList.toggle("list-over", shown);
+  if (shown) requestAnimationFrame(fitTitles);
+  const toggle = document.querySelector("#sidebar .rail .sessions");
+  toggle?.classList.toggle("on", shown);
+  toggle?.setAttribute("aria-expanded", String(shown));
 }
 document.addEventListener("pointerdown", (event) => {
   if (document.getElementById("app").classList.contains("list-over") && !event.target.closest("#sidebar, .menu, .tip")) listOver(false);
 }, true);
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && document.getElementById("app").classList.contains("list-over") && !document.querySelector(".menu:not(.slash), #overlay")) {
+    if (state.query && event.target.closest("#session-list .search, #sessions .session")) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     listOver(false);
+    document.querySelector("#sidebar .rail .sessions")?.focus({preventScroll: true});
   }
 }, true);
 
@@ -2983,7 +3288,9 @@ function paletteActions() {
   actions.push({ group: "Session", title: "Undo history", sub: "The tasks /undo can put back", icon: "undo", disabled: !idle, run: () => send({ type: "undo", list: true }) });
   actions.push({ group: "Session", title: "Stop the task", icon: "stop", hint: keysFor("stop"), disabled: !controls.busy, run: () => send({ type: "stop" }) });
   if (state.sessions.current) actions.push({ group: "Session", title: "Open a copy of this session", icon: "new", run: () => send({ type: "fork", id: state.sessions.current }) });
-  for (const [view, title, name] of [["activity", "Show the activity", "list"], ["plan", "Show the plan", "plan"], ["changes", "Show the changed files", "edit"], ["timelines", "Show timelines", "timeline"], ["jobs", "Show background commands", "command"], ["usage", "Show usage", "clock"]]) {
+  actions.push({ group: "Session", title: "Context and usage", icon: "clock", run: openContext });
+  for (const [view, title, name] of [["activity", "Show the activity", "list"], ["plan", "Show the plan", "plan"], ["changes", "Show the changed files", "edit"], ["timelines", "Show timelines", "timeline"], ["jobs", "Show background commands", "command"]]) {
+    if (view === "plan" && !state.work.plan?.length && !activity.now?.plan?.total) continue;
     const run = view === "timelines" ? openTimelines : () => send({ type: "work", view });
     actions.push({ group: "Work", title, icon: name, hint: view === "timelines" ? "F4" : "", run });
   }
@@ -3376,7 +3683,7 @@ function openSettings() {
   panel.appendChild(el("div", "settings-group", "New sessions"));
   panel.appendChild(settingRow("Mode", "Sent when a new session opens; a resumed session keeps its own.", segmented("default_mode", settings.default_mode, [["", "Default"], ["plan", "Plan"], ["build", "Build"], ["tdd", "TDD"]])));
   panel.appendChild(settingRow("Strict checks", "Asks twice before an action that cannot be undone; off, it asks once.", switchButton(settings.default_strict, "Start new sessions with strict checks", () => send({ type: "setting_on", name: "default_strict", on: !settings.default_strict }), "danger")));
-  panel.appendChild(settingRow("Permissions", "Ask asks before every change or command. Auto runs on this computer and asks only before destructive actions; a program the rules do not know, such as what make or npm run starts, can change anything you can. Sandbox never asks; commands run in the OS sandbox.", segmented("default_approval", settings.default_approval, [["", "Ask"], ["auto", "Auto"], ["sandbox", "Sandbox"]])));
+  panel.appendChild(settingRow("Permissions", "Ask asks before every change or command. Auto asks about destructive actions and unrecognized commands. Builds and tests can run project code with your permissions. Sandbox never asks; commands run in the OS sandbox.", segmented("default_approval", settings.default_approval, [["", "Ask"], ["auto", "Auto"], ["sandbox", "Sandbox"]])));
   panel.appendChild(el("div", "settings-group", "About"));
   const about = el("div", "about");
   about.append(appIcon(), el("div", "", `Gear Fifth ${state.version} · desktop app`));
@@ -3409,7 +3716,7 @@ function openShortcuts() {
     ["Messages", [["⏎", "Send"], [`⇧⏎ ${keysFor("newLine")}`, "New line"], ["↑ ↓", "Earlier inputs"], ["/", "Commands"], ["Tab", "Next mode"], [`⇧Tab ${keysFor("auto")}`, "Change permissions"], [`Esc ${keysFor("interrupt")} ${keysFor("stop")}`, "Stop the task"], [keysFor("interrupt"), "Clear the draft when no task runs"], [keysFor("steps"), "Expand or fold the output of steps"]]],
     ["In a question", [["Y", "Yes"], ["S", "Yes, for this session"], ["N", "No"], ["D", "Show the full details"]]],
     ["In a diff", [["J K", "Next and previous file"], ["N P", "Next and previous change"]], true],
-    ["In Activity", [["/", "Find"], ["!", "Last failure"], ["H", "Pause or resume"], [".", "Run one step"], ["M", "Note about a step"]], true],
+    ["In Activity", [["/", "Find"], ["!", "Last failure"], ["H", "Pause or resume"], [".", "Run one step"], ["M", "Note about a step"], ["E", "Summary or Everything"], ["1 2 3", "Steps, Timelines, Rules"]], true],
     ["Window", [[keysFor("palette"), "Command palette"], [keysFor("newSession"), "New session"], [keysFor("folder"), "Open a folder"], [keysFor("model"), "Choose a model"], [keysFor("sidebar"), "Sidebar"], [keysFor("work"), "Work panel"], ["F4", "Timelines"], [keysFor("search"), "Search sessions"], [keysFor("settings"), "Settings"], [keysFor("zoomIn"), "Zoom in"], [keysFor("zoomOut"), "Zoom out"], [keysFor("zoomReset"), "Actual size"]]],
   ];
   let column_ = null;
@@ -3445,14 +3752,11 @@ function openTimelines() {
 }
 
 function updateWorkHeader(panel, work) {
-  for (const view of ["changes", "jobs"]) {
-    const tab = panel.querySelector(`.tab[data-view="${view}"]`);
-    const count = work[view].length;
-    let badge = tab.querySelector(".count");
-    if (!count) {
-      badge?.remove();
-      continue;
-    }
+  const tab = panel.querySelector('.tab[data-view="changes"]');
+  const count = work.changes.length;
+  let badge = tab.querySelector(".count");
+  if (!count) badge?.remove();
+  else {
     if (!badge) {
       badge = el("span", "count");
       tab.appendChild(badge);
@@ -3466,9 +3770,60 @@ function updateWorkHeader(panel, work) {
   }
 }
 
+function workHeader(work) {
+  const head = el("div", "work-head");
+  // The header stays mounted across tab switches and is discarded on panel close.
+  const tabs = el("div", "tabs");
+  tabs.setAttribute("role", "tablist");
+  tabs.setAttribute("aria-label", "Work views");
+  for (const [view, label] of work.tabs) {
+    const tab = el("button", "tab", label);
+    tab.id = "work-tab-" + view;
+    tab.dataset.view = view;
+    tab.setAttribute("role", "tab");
+    tab.addEventListener("click", () => {
+      if (view === state.work.tab) return;
+      const session = state.sessions.current;
+      if (view === "changes") {
+        head.activityPlace = {
+          session, view: state.work.view,
+          page: activity.page === "prompt" ? "" : activity.page || activity.nextPage,
+          reader: activity.page === "prompt" ? activity.reader : activity.nextReader,
+          task: activity.archived ? activity.task?.number : activity.nextTask,
+          prompt: activity.promptPart ?? activity.nextPrompt,
+        };
+      } else if (head.activityPlace && head.activityPlace.session === session) {
+        send({ type: "work", view: head.activityPlace.view });
+        return;
+      }
+      send({ type: "work", view });
+    });
+    tabs.appendChild(tab);
+  }
+  head.appendChild(tabs);
+  const toggle = iconButton("widen", "Widen panel", null, () => {
+    const view = frame();
+    if (!view.beside || view.maxPanel <= LAYOUT.panel) return;
+    hideTip();
+    // Temporary expansion keeps the user's preferred divider position intact.
+    const narrow = view.panel >= view.maxPanel;
+    panelOverride = 0;
+    const normal = frame().panel;
+    if (narrow && normal >= view.maxPanel) panelOverride = LAYOUT.panel;
+    else if (!narrow && normal <= view.panel) panelOverride = LAYOUT.maxPanel;
+    layout();
+  });
+  toggle.setAttribute("aria-controls", "work");
+  describePanelToggle(toggle, frame());
+  head.appendChild(toggle);
+  head.appendChild(iconButton("x", "Close the panel", keysFor("work"), () => send({ type: "work_close" })));
+  return head;
+}
+
 function renderWork() {
   layout();
   const work = state.work || { open: false };
+  renderContextReport();
   let panel = document.getElementById("work");
   const app = document.getElementById("app");
   app.classList.toggle("with-work", Boolean(work.open));
@@ -3478,9 +3833,15 @@ function renderWork() {
   const opener = document.activeElement.closest('#topbar [data-key="timelines"], #topbar [data-key="panel"]');
   if (!work.open || work.view !== "timelines") timelines.detach();
   if (!work.open || work.view !== "activity") activity.detach();
+  if (!work.open || work.tab !== "activity") {
+    activity.nextPage = "";
+    activity.nextReader = null;
+    activity.nextTask = activity.nextPrompt = null;
+  }
   if (!work.open) {
     const trigger = panel?.dataset.returnKey;
     if (panel) panel.remove();
+    panelOverride = 0;
     renderTopbar();
     if (trigger === "composer" && (inside || opener)) composer.area.focus({ preventScroll: true });
     else if (inside) document.querySelector(`#topbar [data-key="${trigger}"]`)?.focus({ preventScroll: true });
@@ -3488,8 +3849,6 @@ function renderWork() {
   }
   const enteringOverlay = !panel && app.classList.contains("overlay-work") && !document.getElementById("overlay")
     && (opener?.dataset.key === "panel" || document.activeElement === composer.area);
-  let scroller = panel && panel.querySelector(".work-scroll");
-  const keep = scroller ? scroller.scrollTop : 0;
   const sameView = panel && panel.dataset.view === work.view;
   const existing = sameView && work.view === "timelines" && panel.querySelector(".timeline-pane");
   if (existing) {
@@ -3499,6 +3858,7 @@ function renderWork() {
   }
   if (sameView && work.view === "activity") {
     updateWorkHeader(panel, work);
+    activity.refreshChangeLink();
     return;
   }
   if (sameView && work.view === "changes") {
@@ -3524,6 +3884,7 @@ function renderWork() {
     panel.tabIndex = -1;
     panel.addEventListener("keydown", workKey);
     app.appendChild(panel);
+    measureGutter();
   }
   if (!sameView) {
     const fromDraft = document.activeElement === composer.area || (opener?.dataset.key === "timelines" && composer.area.value);
@@ -3531,33 +3892,41 @@ function renderWork() {
       panel.dataset.returnKey = "composer";
     } else if (opener) panel.dataset.returnKey = opener.dataset.key;
   }
-  panel.dataset.view = work.view;
-  const memory = memoryFor("work");
-  panel.replaceChildren();
-  panel.appendChild(resizer());
-  const head = el("div", "work-head");
-  const tabs = el("div", "tabs");
-  tabs.setAttribute("role", "tablist");
-  tabs.setAttribute("aria-label", "Work views");
-  for (const [view, label] of [["activity", "Activity"], ["plan", "Plan"], ["changes", "Changes"], ["timelines", "Timelines"], ["jobs", "Jobs"], ["usage", "Usage"]]) {
-    const tab = el("button", "tab" + (view === work.view ? " on" : ""), label);
-    tab.id = "work-tab-" + view;
-    tab.dataset.view = view;
-    tab.tabIndex = view === work.view ? 0 : -1;
-    tab.setAttribute("role", "tab");
-    tab.setAttribute("aria-selected", view === work.view ? "true" : "false");
-    if (view === work.view) tab.setAttribute("aria-controls", "work-content");
-    tab.addEventListener("click", () => send({ type: "work", view }));
-    tabs.appendChild(tab);
+  if (panel.dataset.view === "changes" && work.tab === "activity") {
+    const head = panel.querySelector(".work-head");
+    const place = head.activityPlace;
+    if (place && place.session === state.sessions.current && work.view === "activity") {
+      activity.nextPage = place.page;
+      activity.nextReader = place.reader;
+      activity.nextTask = place.task;
+      activity.nextPrompt = place.prompt;
+    }
+    head.activityPlace = null;
   }
-  head.appendChild(tabs);
-  head.appendChild(iconButton("x", "Close the panel", keysFor("work"), () => send({ type: "work_close" })));
-  panel.appendChild(head);
-  scroller = el("div", "work-scroll scroll");
+  const returningFromPlan = panel.dataset.view === "plan" && work.view === "activity";
+  const returningToSteps = ["timelines", "jobs"].includes(panel.dataset.view) && work.view === "activity";
+  if (!sameView && work.view === "timelines") timelines.fromActivity = panel.dataset.view === "activity";
+  panel.dataset.view = work.view;
+  // Keep focus, hover and the selection indicator on the same controls across views.
+  panel.querySelector(".work-scroll")?.remove();
+  if (!panel.querySelector(".work-head")) panel.append(resizer(), workHeader(work));
+  for (const tab of panel.querySelectorAll(".work-head .tab")) {
+    const selected = tab.dataset.view === work.tab;
+    tab.classList.toggle("on", selected);
+    tab.tabIndex = selected ? 0 : -1;
+    tab.setAttribute("aria-selected", String(selected));
+    if (selected) tab.setAttribute("aria-controls", "work-content");
+    else tab.removeAttribute("aria-controls");
+  }
+  const nav = panel.querySelector(".act-pages");
+  if (work.tab !== "activity") nav?.remove();
+  else if (!nav) panel.appendChild(activity.navigation(work.view));
+  else activity.markPage(work.view === "timelines" ? "timelines" : activity.nextPage || "steps");
+  const scroller = el("div", "work-scroll scroll");
   const body = el("div", "work-body");
   body.id = "work-content";
   body.setAttribute("role", "tabpanel");
-  body.setAttribute("aria-labelledby", "work-tab-" + work.view);
+  body.setAttribute("aria-labelledby", "work-tab-" + work.tab);
   scroller.appendChild(body);
   panel.appendChild(scroller);
   if (work.view === "timelines") {
@@ -3567,29 +3936,33 @@ function renderWork() {
   else if (work.view === "plan") renderPlan(body, work);
   else if (work.view === "changes") renderChanges(body, work);
   else if (work.view === "jobs") jobs.update(body, work);
-  else if (work.failed) workFailed(body, work, memory);
-  else if (work.loading && !hasWork(work)) {
-    for (let i = 0; i < 5; i++) body.appendChild(el("div", "skeleton" + (i % 2 ? " short" : "")));
-  } else workUsage(body, work);
   updateWorkHeader(panel, work);
-  if (work.message && work.view === "usage") body.appendChild(el("p", "work-note", work.message));
-  if (sameView) scroller.scrollTop = keep;
   renderTopbar();
   if (inside?.classList.contains("resize")) {
     const divider = panel.querySelector(".resize");
     (divider.tabIndex === 0 ? divider : panel.querySelector(".tab.on")).focus({ preventScroll: true });
+  } else if (inside?.closest(".act-pages") && work.tab === "activity") {
+    activity.nav.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
+  } else if (work.view === "changes" && inside?.dataset.act === "change") {
+    (panel.querySelector(".file.on") || panel.querySelector(".tab.on")).focus({ preventScroll: true });
+  } else if (returningFromPlan && inside) {
+    (panel.querySelector(".act-plan:not([hidden])") || panel.querySelector(".tab.on")).focus({ preventScroll: true });
+  } else if (work.view === "jobs" && inside) {
+    panel.querySelector(".tab.on").focus({ preventScroll: true });
+  } else if (work.view === "plan" && inside && !inside.classList.contains("tab")) {
+    panel.querySelector(".tab.on").focus({ preventScroll: true });
   } else if (had) {
     const again = had.startsWith("tab-") ? panel.querySelector(`.tab[data-view="${had.slice(4)}"]`) : panel.querySelector(`.work-head [data-key="${had}"]`);
     if (again) again.focus({ preventScroll: true });
   } else if (work.view === "timelines" && !sameView && !document.getElementById("overlay") && !document.activeElement.closest(".question")) {
     timelines.focusEntry();
-  } else if (enteringOverlay) {
+  } else if (enteringOverlay || (returningToSteps && inside)) {
     panel.querySelector(".work-head .tab.on").focus({ preventScroll: true });
   }
 }
 
 function hasWork(work) {
-  return { plan: work.plan.length, changes: work.changes.length || (work.git && work.git.files.length), jobs: work.jobs.length, usage: true }[work.view];
+  return { plan: work.plan.length, changes: work.changes.length || (work.git && work.git.files.length), jobs: work.jobs.length }[work.view];
 }
 
 function stateBox(body, name, title, words, tone) {
@@ -3684,7 +4057,7 @@ function updatePlanActivity() {
     if (jump.pendingTarget !== activity.target) jump.pendingTarget = "";
   }
   if ((!activity || jump.hidden) && focused) {
-    document.getElementById("work-tab-plan").focus({ preventScroll: true });
+    document.getElementById("work-tab-activity").focus({ preventScroll: true });
   }
 }
 
@@ -3781,7 +4154,7 @@ function renderPlan(body, work) {
     work.message, work.failed, work.failed_detail, memory.failedDetail]);
   if (list.planKey === key) return;
   list.planKey = key;
-  const focused = list.contains(document.activeElement) && document.activeElement.matches(".plan-step, .plan-locate")
+  const focused = list.contains(document.activeElement) && document.activeElement.matches(".plan-step, .plan-locate, .plan-collapse")
     ? document.activeElement : null;
   const scroller = body.parentElement;
   const scroll = scroller.scrollTop;
@@ -3813,8 +4186,8 @@ function renderPlan(body, work) {
     if (sameAnchor) scroller.scrollTop += sameAnchor.getBoundingClientRect().top - anchorTop;
   }
   if (focused) {
-    const same = focused.matches(".plan-locate") ? list.querySelector(".plan-locate:not([hidden])") : replacement(focused);
-    (same || document.getElementById("work-tab-plan")).focus({ preventScroll: true });
+    const same = focused.matches(".plan-collapse") ? list.querySelector(".plan-collapse") : focused.matches(".plan-locate") ? list.querySelector(".plan-locate:not([hidden])") : replacement(focused);
+    (same || document.getElementById("work-tab-activity")).focus({ preventScroll: true });
   }
 }
 
@@ -3833,8 +4206,12 @@ function sizePlanLocator(list) {
 
 function workPlan(body, work) {
   const done = work.plan.filter((step) => step.status === "done").length;
-  const head = el("div", "work-title");
-  head.append(el("span", "tabular", `${done} of ${work.plan.length} done`), el("span", "muted tabular", `${Math.round((done * 100) / work.plan.length)}%`));
+  const head = el("button", "work-title plan-collapse");
+  head.setAttribute("aria-expanded", "true");
+  head.setAttribute("aria-label", "Collapse plan and return to steps");
+  tip(head, `${Math.round(100 * done / work.plan.length)}% done · Return to steps`, "Esc");
+  head.addEventListener("click", () => send({ type: "work", view: "activity" }));
+  head.append(el("span", "", "Plan"), el("span", "muted tabular", `${done} of ${work.plan.length} done`), icon("down", "small"));
   body.appendChild(head);
   const track = el("div", "progress");
   const fill = el("i");
@@ -4156,7 +4533,11 @@ function commandsNote(body, work) {
 function workingTree(body, work, tree) {
   const where = tree.branch ? tree.branch : tree.detached ? "detached at " + tree.commit : "";
   changeGroup(body, "Working tree", null, where ? tip(el("span", "pill plain branch", where), tree.branch ? "The current branch" : "No branch: HEAD is a commit") : null);
-  if (tree.failed) { body.appendChild(el("p", "work-note", tree.failed)); return; }
+  if (tree.failed) {
+    const stale = tree.files.length ? " Showing the last successful read." : "";
+    body.appendChild(el("p", "work-note", tree.failed + stale));
+    if (!tree.files.length) return;
+  }
   if (!tree.files.length) { body.appendChild(el("p", "work-note", "Nothing to commit: the files match the last commit.")); return; }
   const text = tree.files.filter((item) => item.kind === "text");
   const head = el("div", "work-title");
@@ -4186,18 +4567,45 @@ function workKey(event) {
     target.click();
     return;
   }
+  if (event.defaultPrevented || event.isComposing) return;
+  const pages = event.currentTarget.querySelector(".act-pages");
+  if (pages && !event.ctrlKey && !event.metaKey && !event.altKey && !event.target.closest("input, textarea, select, [contenteditable=true]")) {
+    const current = event.target.closest("[data-page]");
+    const keys = [...pages.children];
+    const index = keys.indexOf(current);
+    const move = {Home: 0, End: keys.length - 1, ArrowLeft: index - 1, ArrowRight: index + 1}[event.key];
+    const target = /^[1-3]$/.test(event.key) ? keys[Number(event.key) - 1]
+      : index >= 0 && Number.isInteger(move) ? keys[(move + keys.length) % keys.length] : null;
+    if (target) {
+      event.preventDefault();
+      event.stopPropagation();
+      target.focus({preventScroll: true});
+      target.click();
+      return;
+    }
+  }
+  if (event.key === "Escape" && document.querySelector("#overlay, .menu:not(.slash)")) return;
   if (state.work.view === "timelines" && timelines.key(event)) return;
   if (event.target.closest("input, textarea") || event.metaKey || event.ctrlKey || event.altKey) return;
   const work = state.work;
+  if (event.key === "Escape" && (work.view === "plan" || work.view === "jobs")) {
+    event.preventDefault();
+    event.stopPropagation();
+    send({ type: "work", view: "activity" });
+    return;
+  }
+  if (event.key === "Escape" && work.view === "activity") return activity.back(event);
   if (work.view !== "changes") return;
   const name = event.key.toLowerCase();
-  if (name === "escape" && event.target.closest(".change-matches")) {
+  if (name === "escape") {
     event.preventDefault();
     event.stopPropagation();
     const body = event.currentTarget.querySelector(".work-body");
     const bar = body.querySelector(".change-find");
+    const field = bar.querySelector("input");
+    if (!bar.expanded && !field.value) return leaveWork();
     bar.expanded = false;
-    bar.querySelector("input").value = "";
+    field.value = "";
     renderChanges(body, work);
     return;
   }
@@ -4215,10 +4623,10 @@ function workKey(event) {
     const rows = [...event.currentTarget.querySelectorAll(".change-index .file")];
     if (!rows.length) return;
     event.preventDefault();
-    const here = event.target.closest(".change-matches .file") || rows.find((row) => row.dataset.key === work.selected);
+    const here = event.target.closest(".change-index .file") || rows.find((row) => row.dataset.key === work.selected);
     const step = name === "j" || name === "arrowdown" ? 1 : -1;
     const index = rows.indexOf(here);
-    const next = rows[(index + step + rows.length) % rows.length];
+    const next = index < 0 ? rows.at(step > 0 ? 0 : -1) : rows[(index + step + rows.length) % rows.length];
     next.focus({ preventScroll: true });
     next.click();
   } else if (name === "n" || name === "p") {
@@ -4232,22 +4640,50 @@ function workKey(event) {
   }
 }
 
-function workUsage(body, work) {
-  const context = work.context;
+function openContext() {
+  const panel = el("div", "panel context-report");
+  panel.setAttribute("role", "dialog");
+  panel.setAttribute("aria-label", "Context and usage");
+  const head = el("div", "panel-head");
+  const close = iconButton("x", "Close", "Esc", closeOverlay);
+  head.append(el("h2", "", "Context and usage"), close);
+  panel.append(head, el("div", "context-body scroll"));
+  overlay(panel);
+  renderContextReport();
+  close.focus();
+}
+
+function renderContextReport() {
+  const body = document.querySelector("#overlay .context-body");
+  if (!body) return;
+  const { usage } = state.work;
+  const context = { ...state.work.context, tokens: state.status.context_tokens, window: state.status.context_window };
+  const signature = JSON.stringify([usage, context]);
+  if (body.signature === signature) return;
+  body.signature = signature;
+  const keep = body.scrollTop;
+  const focused = body.contains(document.activeElement) && document.activeElement.classList[0];
+  body.replaceChildren();
   const known = context.tokens !== null && context.tokens !== undefined;
-  const ratio = known && context.window ? Math.min(1, context.tokens / context.window) : 0;
   const card = el("div", "context-card");
-  const figure = el("div", "ring-figure");
-  figure.append(ringFigure(ratio, 72, 6), el("span", "", !known ? "—" : context.window ? `${Math.round(ratio * 100)}%` : compact(context.tokens)));
   const words = el("div");
-  words.appendChild(el("div", "title", "Context"));
-  words.appendChild(el("div", "muted", !known ? "Shown after the first task." : context.window ? `${compact(context.tokens)} of ${compact(context.window)} tokens after the last task.` : `${compact(context.tokens)} tokens after the last task.`));
+  // The composer already shows the last task's token count and window size.
+  if (known && context.window) {
+    const left = Math.max(0, context.window - context.tokens);
+    const ratio = left / context.window;
+    const figure = el("div", "ring-figure");
+    figure.append(ringFigure(ratio, 72, 6, context.tokens / context.window), el("span", "", `${Math.round(ratio * 100)}%`));
+    card.append(figure);
+    words.append(el("div", "title", "Context left"), el("div", "muted", left.toLocaleString() + " tokens after the last task."));
+  } else {
+    const message = known ? "Context window size unknown." : usage.tasks ? "No context count reported." : "Shown after the first task.";
+    words.appendChild(el("div", "muted", message));
+  }
   const detail = el("button", "link-button", "What fills the context");
   detail.addEventListener("click", () => send({ type: "context_detail" }));
   words.appendChild(detail);
-  card.append(figure, words);
+  card.append(words);
   body.appendChild(card);
-  const usage = work.usage;
   const figures = el("div", "figures");
   for (const [value, label] of [[usage.tasks, "Tasks"], [usage.calls, "Model calls"]]) {
     const box = el("div");
@@ -4268,11 +4704,29 @@ function workUsage(body, work) {
     body.appendChild(row);
   }
   body.appendChild(el("p", "work-note", "Counted since the app opened this session." + (usage.partial ? " Some attempts reported no usage, so the counts are partial." : "")));
-  // The panel's memory keeps Show all when the panel draws again.
-  if (context.detail) body.appendChild(output(context.detail, "/details context", memoryFor("work"), "context"));
+  if (context.detail) body.appendChild(output(context.detail, "/details context", memoryFor("context")));
+  if (context.message) body.appendChild(el("p", "work-note", context.message));
+  body.scrollTop = keep;
+  if (focused) body.querySelector("." + focused)?.focus({ preventScroll: true });
+}
+
+function describePanelToggle(toggle, view) {
+  const adjustable = view.beside && view.maxPanel > LAYOUT.panel;
+  if (!adjustable && document.activeElement === toggle) {
+    document.querySelector("#work .tab.on")?.focus({ preventScroll: true });
+  }
+  toggle.hidden = !adjustable;
+  const narrow = view.panel >= view.maxPanel;
+  const label = narrow ? "Narrow panel" : "Widen panel";
+  if (toggle.getAttribute("aria-label") !== label) {
+    toggle.setAttribute("aria-label", label);
+    tip(toggle, label);
+    toggle.replaceChildren(icon(narrow ? "narrow" : "widen", "small"));
+  }
 }
 
 function saveWorkWidth(width) {
+  panelOverride = 0;
   if (state.settings.work_width !== width) {
     state.settings.work_width = width;
     send({ type: "work_width", width });
@@ -4411,7 +4865,7 @@ function renderDocs(item) {
 }
 
 // ------------------------------------------------------------------ the layout rule
-// The sidebar takes 301 points: a rail of 54 and the list of 247. The conversation
+// The sidebar takes 301 points, folding to 54 in narrow windows. The conversation
 // and the message box are one column of 760 points at the Normal size, centred in
 // the main area: wider windows give both sides the same space; narrower ones take
 // that space first, down to 48 points a side, and only then narrow the column. The
@@ -4422,7 +4876,7 @@ function renderDocs(item) {
 
 const LAYOUT = {
   rail: 54,
-  list: 247,
+  sidebar: 301,
   column: 760, // the column at the Normal size
   side: 48, // the least space on each side of the column
   sideNarrow: 16, // ... in a narrow area (a large zoom), which keeps the column readable
@@ -4436,12 +4890,13 @@ const LAYOUT = {
   maxPanel: 1200, // largest width retained by the desktop settings
 };
 let dragWidth = 0;
+let panelOverride = 0;
 
 // Where everything goes at this window width. ``panel`` is the panel's width.
 function frame(width = window.innerWidth) {
   const open = Boolean(state.work && state.work.open);
   const wanted = state.sidebarOpen !== false;
-  const full = LAYOUT.rail + LAYOUT.list;
+  const full = LAYOUT.sidebar;
   const both = LAYOUT.conversation + LAYOUT.panel;
   // The list folds into the rail when the conversation would be too narrow beside
   // it: with the panel open, or alone in a narrow window (a large zoom). The rail's
@@ -4456,7 +4911,7 @@ function frame(width = window.innerWidth) {
   if (beside) {
     const usual = Math.min(LAYOUT.roomy, area - LAYOUT.beside);
     const fallback = Math.max(LAYOUT.panel, usual, Math.min(LAYOUT.widest, area - wide - 2 * LAYOUT.room));
-    const chosen = dragWidth || (state.settings && state.settings.work_width) || fallback;
+    const chosen = dragWidth || panelOverride || (state.settings && state.settings.work_width) || fallback;
     panel = Math.round(Math.max(LAYOUT.panel, Math.min(chosen, maxPanel)));
   }
   const pane = area - panel;
@@ -4486,8 +4941,10 @@ function layout() {
   lastFrame = f;
   const divider = document.querySelector("#work .resize");
   if (divider) describeWorkWidth(divider, f);
+  const toggle = document.querySelector('#work .work-head [data-key="widen"]');
+  if (toggle) describePanelToggle(toggle, f);
   app.classList.toggle("folded", f.rail); // the list folded into the rail
-  if (!f.rail) app.classList.remove("list-over");
+  if (!f.rail && app.classList.contains("list-over")) listOver(false);
   app.classList.toggle("overlay-work", f.open && !f.beside);
   root.style.setProperty("--grid", f.beside ? `${f.sidebar}px minmax(0, 1fr) ${f.track}px` : `${f.sidebar}px minmax(0, 1fr)`);
   root.style.setProperty("--col", `${f.column}px`);
@@ -4495,6 +4952,18 @@ function layout() {
   root.style.setProperty("--inset-right", `${f.inner - f.left - f.column}px`);
   if (composer) requestAnimationFrame(fitHints);
   requestAnimationFrame(fitTitles); // the room for titles changes with the frame
+  measureGutter();
+}
+
+// The room a scrollbar keeps in the work panel. A scrollbar is drawn a whole number of
+// screen pixels wide, so at some zooms it is not the 10 the style asks for; the panel's
+// strips that do not scroll keep the same room (--end in app.css).
+function measureGutter() {
+  const panel = document.getElementById("work");
+  if (!panel) return;
+  const probe = panel.appendChild(el("div", "scroll gutter-probe"));
+  document.documentElement.style.setProperty("--gutter", `${probe.offsetWidth - probe.clientWidth}px`);
+  probe.remove();
 }
 
 window.addEventListener("resize", layout);

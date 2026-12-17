@@ -12,6 +12,7 @@ import tomllib
 from pathlib import Path
 
 from gearfifth.browser import browser_settings
+from gearfifth.classifier import literal_command
 from gearfifth.execution import PROVIDER_KEY_VARIABLES, default_backend
 from gearfifth.feature_settings import (
     automatic_memory_settings,
@@ -91,6 +92,7 @@ _PATCH_FIELDS = {
     "isolation",
     "limits",
     "denied_tools",
+    "command_rules",
     "mcp_servers",
     "lsp_servers",
     "hooks",
@@ -146,6 +148,7 @@ def default_config() -> dict:
         "enforcement": {"kind": "host"},
         "limits": copy.deepcopy(DEFAULT_LIMITS),
         "denied_tools": [],
+        "command_rules": {"allow": [], "ask": [], "deny": []},
         "mcp_servers": {},
         "lsp_servers": {},
         "hooks": {},
@@ -399,6 +402,23 @@ def _apply_layer(config: dict, patch: dict, project: bool, source: Path | None, 
             raise value_error("strict", patch["strict"], source, "use true or false")
         # A project file can turn strict mode on, never off.
         config["strict"] = (config["strict"] or patch["strict"]) if project else patch["strict"]
+    if "command_rules" in patch:
+        rules = patch["command_rules"]
+        if not isinstance(rules, dict):
+            raise _invalid("command_rules must be a table")
+        _unknown(rules, {"allow", "ask", "deny"}, "command_rules", source)
+        if project and "allow" in rules:
+            raise _invalid("Project config cannot set command_rules.allow")
+        for effect, entries in rules.items():
+            if not isinstance(entries, list):
+                raise _invalid(f"command_rules.{effect} must be a list of commands")
+            for entry in entries:
+                if not literal_command(entry):
+                    raise _invalid(
+                        f"command_rules.{effect} requires literal words separated by single spaces"
+                    )
+            existing = config["command_rules"][effect]
+            config["command_rules"][effect] = sorted(set(existing).union(entries))
     if "denied_tools" in patch:
         tools = patch["denied_tools"]
         if not isinstance(tools, (list, set)) or not all(isinstance(tool, str) for tool in tools):

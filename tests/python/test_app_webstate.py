@@ -58,6 +58,14 @@ def test_every_intent_kind_is_taken_with_its_fields():
         assert taken is not None and taken.kind == kind, kind
 
 
+def test_activity_opens_background_commands_without_restoring_a_jobs_tab():
+    assert AppSettings(work_view="jobs").clean().work_view == "activity"
+    job = "job-123456789abc"
+    assert intent(type="work", view="jobs", job=job).fields["job"] == job
+    assert intent(type="work", view="changes", job=job) is None
+    assert intent(type="work", view="jobs", job="invalid") is None
+
+
 def test_anything_else_from_the_page_is_refused():
     refused = [
         "not json",

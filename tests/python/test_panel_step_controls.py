@@ -226,7 +226,11 @@ async def test_a_resumed_session_can_stop_its_real_job_but_a_fork_cannot(tmp_pat
         )
         assert all(row.job_launch_seq is None for row in rows if row is not process)
         assert process.text == "Background job · worker.py"
-        assert process.detail == ("Command python3 worker.py", f"Job {job}")
+        assert process.detail == (
+            "Command python3 worker.py",
+            f"Job {job}",
+            "Permission · Approved once",
+        )
         forked = fork_session(session.directory, session.id)
         child = Session(session.directory, forked["id"], resume=True)
         try:

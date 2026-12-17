@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 
 from ..protocol import GearFifthError
+from ..runner_reports import reported_counts
 from . import leftovers, run
 from .jobs import REQUEST_LIMIT, JobStore
 from .sandbox import in_use, remove_command_folder
@@ -246,6 +247,9 @@ async def _supervise_command(
             exit_code=outcome["exit_code"],
             active=False,
         )
+        counts = reported_counts(request.get("test_runner"), outcome)
+        if counts:
+            info["test_counts"] = counts
     except BaseException as error:
         info.update(state="failed", active=False, error=str(error))
     finally:

@@ -837,7 +837,7 @@ class WebWindow(QMainWindow):
                 self.save_settings()
         elif kind == "work":
             if fields["view"]:
-                controller.open_work(fields["view"])
+                controller.open_work(fields["view"], job=fields.get("job"))
             else:
                 controller.toggle_work()
         elif kind == "work_close":
@@ -970,8 +970,9 @@ class WebWindow(QMainWindow):
         self.post({"type": "work", "work": self._work_data()})
         # Nor does that history keep a command's output again each time it grew.
         self.sent[-1]["work"].pop("job_output")
-        if work.view != self.settings.work_view:
-            self.settings.work_view = work.view
+        remembered = work.remembered_view
+        if remembered != self.settings.work_view:
+            self.settings.work_view = remembered
             self.save_settings()
 
     def _report_timing(self) -> None:

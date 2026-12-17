@@ -5,7 +5,7 @@ import re
 from test_terminal_copy import click
 from test_terminal_interactive import PtyClient
 
-from gearfifth.terminal_panel import MARKS, PANEL_COLUMNS
+from gearfifth.terminal_panel import PANEL_COLUMNS
 
 PROMPT = (
     "Build a moonlight platformer for the terminal. Use the existing level notes, "
@@ -89,7 +89,7 @@ def test_chat_content_and_agent_timeline_have_distinct_roles_in_the_terminal(tmp
 
         chat, sidebar = wait_for("Waiting for the model", "Task started")
         assert PROMPT in " ".join(chat.split())
-        assert "moonlight platformer" not in sidebar
+        assert sidebar.count("moonlight platformer") == 1 and PROMPT not in sidebar
         assert "Waiting for the model" not in sidebar
         assert not re.search(r"\d+ of \d+ done", sidebar)
 
@@ -109,12 +109,13 @@ def test_chat_content_and_agent_timeline_have_distinct_roles_in_the_terminal(tmp
         client.until_condition(lambda: panel_cell(client, "Model replied"))
         chat, sidebar = panes(client.screen())
         later_bar = next(line for line in sidebar.splitlines() if "2 of 3 done" in line)
-        assert 0 < first_bar.count(MARKS["heavy"]) < later_bar.count(MARKS["heavy"])
-        assert first_bar.count(MARKS["thin"]) > later_bar.count(MARKS["thin"]) > 0
+        # Progress changes color without shifting the meter or the count.
+        assert first_bar.replace("1 of 3", "2 of 3") == later_bar
+        assert re.findall("▀+", later_bar) == ["▀" * 5] * 3
         assert REPLY not in sidebar
-        assert "moonlight platformer" not in sidebar
+        assert sidebar.count("moonlight platformer") == 1 and PROMPT not in sidebar
         assert "1 file edited" in chat and "1 file edited" not in sidebar
-        assert re.search(r"\d+:\d\d · (?:Approval · )?platformer\.py\s+approved", sidebar)
+        assert not re.search(r"\d+:\d\d · (?:Approval · )?platformer\.py\s+approved", sidebar)
         history = [line for line in sidebar.splitlines() if re.search(r"\b\d+:\d\d\b", line)]
         actions = ["Read level-notes.txt", "Wrote", "Model replied"]
         order = [next(i for i, line in enumerate(history) if action in line) for action in actions]
@@ -130,6 +131,7 @@ def test_chat_content_and_agent_timeline_have_distinct_roles_in_the_terminal(tmp
         # A recorded operation still opens its own detail and the original write in chat.
         client.send(click(*panel_cell(client, "Wrote")))
         client.until_condition(lambda: panel_cell(client, "Show in chat"))
+        assert panel_cell(client, "Approved")
         client.send(click(*panel_cell(client, "Show in chat")))
         client.until_condition(lambda: "20 + # level line 20" in panes(client.screen())[0])
         client.send("\x1b[6~")
@@ -152,7 +154,7 @@ def test_narrow_overlay_keeps_streamed_prose_and_code_in_chat(tmp_path):
         client.until_condition(lambda: panel_cell(client, "Writing a response"))
         chat, sidebar = panes(client.screen())
         assert "STREAM_READY" in chat and "def greet()" in chat
-        assert "moonlight scene" not in sidebar
+        assert sidebar.count("moonlight scene") == 1
         assert "STREAM_READY" not in sidebar and "greet()" not in sidebar
         assert re.search(r"\b\d+:\d\d\b.*Writing a response", sidebar)
         client.send("\x1bOQ")  # F2 closes the overlay.

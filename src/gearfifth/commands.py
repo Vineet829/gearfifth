@@ -24,6 +24,7 @@ from .presentation import (
     token_words,
 )
 from .protocol import GearFifthError
+from .session_usage import Usage
 from .terminal_style import MODE_DESCRIPTIONS
 
 # One description per command, shared by /help and the terminal's command menu.
@@ -34,7 +35,7 @@ COMMANDS = {
     "/plan": "Switch to Plan mode, as /mode plan does",
     "/docs": "Turn docs mode on or off: answers from this folder's documents, with sources",
     "/ask": "Ask before every change or command",
-    "/auto": "Run on this computer, asking only before destructive actions",
+    "/auto": "Run locally, asking about destructive or unknown actions",
     "/sandbox": "Run without asking, inside the OS sandbox",
     "/strict": "Ask twice before what cannot be undone; again: once",
     "/model": "Choose the model for this session",
@@ -84,8 +85,8 @@ RESUME_ELSEWHERE = (
 STEPS_SHOWN = 20
 # /plan with words after it: the plan's old inspection lives on in the conversation.
 PLAN_TEXT = (
-    "/plan switches to Plan mode and takes nothing after it; the task plan is drawn in the "
-    "conversation as it changes, and in the app's Plan tab."
+    "/plan switches to Plan mode and takes no arguments. Follow the task plan in the "
+    "conversation or open its checklist in Activity."
 )
 # Arguments shown in /help next to a command's name.
 USAGE = {
@@ -335,6 +336,7 @@ class SessionCommands:
         self.artifact_view = artifact_view
         self._inspection_reader = None
         self.activity = activity
+        self.session_usage = Usage()
         # Runtime.set_model; a frontend without it can show the model but not switch.
         self.switch_model = switch_model
         # The terminal's: takes the ID /resume chose and readies that session, which
@@ -430,6 +432,14 @@ class SessionCommands:
                 else:
                     self.mcp_status()
                 self.setup_status()
+                usage = self.session_usage
+                if usage.tasks:
+                    self.output.note(
+                        f"Since opening this session · Tasks {usage.tasks:,} · "
+                        f"Model calls {usage.model_calls:,} · Tokens in {usage.input_tokens:,} · "
+                        f"Tokens out {usage.output_tokens:,}"
+                        + (" (partial counts)" if usage.incomplete else "")
+                    )
             elif command == "/mode":
                 current = getattr(self.agent, "mode", None) or self.config["mode"]
                 choices = f"Choose with {mode_list(prefix='/mode ')}."
@@ -586,6 +596,11 @@ class SessionCommands:
         """/status's lines for what else is set up, each left out when nothing is: the
         language servers, hooks, the browser and why the sandbox keeps it off, skills;
         and the context estimate, made here without a model request."""
+        specs = getattr(self.agent, "tool_specs", lambda: [])()
+        if specs:
+            self.output.note("Tools · " + ", ".join(spec["name"] for spec in specs))
+        for source in getattr(self.agent, "instruction_sources", ()):
+            self.output.note(f"Instructions · {source['path']}")
         integrations = getattr(self.tools, "integrations", None) or {}
         lsp = integrations.get("lsp")
         servers = lsp.status() if lsp is not None else []
@@ -1487,6 +1502,9 @@ class SessionCommands:
 
     def context_command(self):
         """/details context: what fills the context, measured locally."""
+        self.show(self.context_detail())
+
+    def context_detail(self) -> str:
         context = self.agent.context()
         lines = [
             "Context · local inspection; no model request",
@@ -1520,7 +1538,7 @@ class SessionCommands:
             lines.append(
                 f"  {calls.get(identifier, 'tool')} {identifier}: {len(text.encode()):,} saved bytes"
             )
-        self.show("\n".join(lines))
+        return "\n".join(lines)
 
     async def memory_command(self, argument: str):
         action, _, rest = argument.partition(" ")

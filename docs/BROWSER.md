@@ -99,20 +99,3 @@ their native viewer. Binary MCP responses are omitted from model text. Prefer
 targeted accessibility snapshots for model inspection and screenshots for human
 visual evidence. The model cannot claim to have visually checked an image solely
 because its filename was returned.
-
-## Verification
-
-```sh
-.venv/bin/python -m pytest tests/python/test_browser.py tests/python/test_mcp.py tests/python/test_artifacts.py -q
-```
-
-The browser tests use actual MCP subprocess pipes with a deterministic protocol
-fixture, **not a rendered browser**. They check one shared connection, lazy
-schema discovery, forbidden modes, denied/stale approvals, destination binding,
-cancellation without replay, omitted binary context, local evidence previews,
-user-only settings, denial across both route names and bounded scans even when
-directory entries are invalid.
-Editor tests cover refreshing artifacts while preserving the message draft.
-
-Navigation, screenshots and browser assertions in a real browser have not been
-verified.

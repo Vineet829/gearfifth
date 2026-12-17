@@ -83,7 +83,7 @@ def test_a_question_never_takes_the_keys_from_someone_who_is_writing(task, field
     if field == "message box":
         where = BOX
     else:
-        window.controller.open_work("usage")
+        window.controller.open_work("activity")
         assert wait_for(lambda: run_js(window, "!!document.querySelector('#work .work-body')"))
         where = "document.querySelector('#work .work-body input.probe')"
         run_js(

@@ -19,7 +19,7 @@ ALL = snapshots()
 # The panel's drawn width: the rule's column stands beside it.
 WIDTH = 42
 HEIGHTS = (24, 30, 34, 40)
-PAGES = ("track", "rules", "agent", "session")
+PAGES = ("track", "rules")
 # Block elements, shades and filled squares: never drawn (SPEC-2, section 10).
 BLOCKS = {chr(code) for code in range(0x2580, 0x25A0)} | set("■□▰▱▬▮")
 # The only styles the panel draws with.
@@ -138,7 +138,7 @@ def test_the_overview_shows_progress_the_chronological_steps_and_page_links():
     assert line("Step time", "5s · usually 6–9s") in rows
     assert line("Needs you within about 15s") in rows
     assert rows[-4:] == [
-        line("1 Track  2 Rules  3 Agent  4 Session"),
+        line("1 Steps  3 Rules"),
         line(),
         line("Scroll steps · Ctrl-G browse · F2 hide"),
         line(),
@@ -156,7 +156,7 @@ def test_the_overview_shows_progress_the_chronological_steps_and_page_links():
     assert style_of(track, "?") == "" and style_of(track, "•") == "class:panel-accent"
     assert style_of(track, "┄") == "class:panel-dim" and style_of(track, "◇") == "class:panel-dim"
     index = drawn.rows[-4]
-    assert style_of(index, "Track") == "" and style_of(index, "1 ") == "class:panel-dim"
+    assert style_of(index, "Steps") == "" and style_of(index, "1 ") == "class:panel-dim"
     keys = drawn.rows[-2]
     assert style_of(keys, "Ctrl-G") == "" and style_of(keys, " browse") == "class:panel-dim"
 
@@ -172,7 +172,7 @@ def test_the_step_comparison_only_appears_when_prior_timings_exist():
 
 def test_an_unplanned_task_counts_recorded_steps_even_when_the_reads_are_grouped():
     activity = moment(7)
-    assert not activity.plan and len(activity.steps) == 1  # three reads share a Track row
+    assert not activity.plan and len(activity.steps) == 1  # three reads share a chapter row
     rows = texts(drawn_rows(activity))
     assert line("Activity", "3 tool calls · 0:07") in rows
     assert not any(row.strip().startswith("Plan ") for row in rows)
@@ -221,7 +221,7 @@ def test_an_earlier_task_opens_its_own_steps_and_a_long_path_wraps_in_details():
     last = TaskRow("Inspect the level", 2000, 0, 0, 0, "done", 1, timeline=(read,))
     history = replace(activity, earlier=(last,))
     key = "event:" + read.key
-    view = View(page="session", browsing=True, past=0, chosen=key, opened=key)
+    view = View(page="track", browsing=True, past=0, chosen=key, opened=key)
     drawn = drawn_rows(history, view=view)
     assert last.title in texts(drawn)[find(drawn, last.title)]
     header = find(drawn, "All tasks")
@@ -265,8 +265,8 @@ def test_plan_bar_keeps_its_width_across_digit_changes_and_fits_a_narrow_panel()
 
 def test_the_page_numbers_and_focus_marker_appear_when_the_panel_has_the_keyboard():
     drawn = drawn_rows(ALL["idle"], view=View(browsing=True, chosen="index:rules"))
-    for number, page in enumerate(PAGES, 1):
-        at = find(drawn, f"{number} {page.title()}")
+    for number, page in ((1, "activity"), (3, "rules")):
+        at = find(drawn, f"{number} " + ("Steps" if page == "activity" else page.title()))
         assert texts(drawn)[at].lstrip().startswith("›") == (page == "rules")
         assert drawn.targets.at(4, at).action == ("press", f"index:{page}", ("page", page))
 
@@ -428,11 +428,11 @@ def test_a_long_main_prompt_and_loading_label_never_use_space_on_activity_pages(
     activity = replace(
         activity, now=replace(activity.now, headline="Loading the platformer workspace")
     )
-    for page in (None, "track", "rules", "agent"):
+    for page in (None, "track", "rules"):
         rows = "".join(texts(drawn_rows(activity, 18, view=View(page=page))))
         assert "Build a small" not in rows and "Loading the platformer" not in rows
-    session = "".join(texts(drawn_rows(activity, view=View(page="session"))))
-    assert session.count("Build a small") == 1
+    session = "".join(texts(drawn_rows(activity, view=View(page="track", opened="history"))))
+    assert "Build a small" in session and "Export latest task" in session
 
 
 def test_stopped_and_idle_say_their_state_in_words():
@@ -442,13 +442,11 @@ def test_stopped_and_idle_say_their_state_in_words():
     assert line("Still open  2 · pytest -q: no pass…", "›") in rows
     idle = texts(drawn_rows(ALL["idle"]))
     assert line("Activity") in idle and line("No steps yet") in idle
-    assert idle[-7:-3] == [
-        line("Track    Chapters and files", "›"),
+    assert idle[-5:-3] == [
+        line("Steps    Task activity", "›"),
         line("Rules    Stops and watches", "›"),
-        line("Agent    Model and context", "›"),
-        line("Session  Task history", "›"),
     ]
-    assert sum(1 for row in idle if row.strip()) == 7
+    assert sum(1 for row in idle if row.strip()) == 5
 
 
 def test_keep_an_eye_appears_with_its_reason_and_what_is_still_open():
@@ -500,7 +498,7 @@ def test_a_watch_that_fired_is_told_in_one_row_while_the_model_tells_it():
     drawn = drawn_rows(activity)
     rows = texts(drawn)
     assert line("Watch       pytest -q passed", "1s ago") in rows
-    assert "1 set" in "".join(texts(page_rows(activity, "rules")))
+    assert "1 on" in "".join(texts(page_rows(activity, "rules")))
     told = find(drawn, "Watch ")
     assert style_of(drawn.rows[told], "Watch") == "" and style_of(drawn.rows[told], "1s") == (
         "class:panel-dim"
@@ -552,7 +550,7 @@ def test_a_short_panel_keeps_several_individual_steps_between_the_alerts_and_nav
     for height in (30, 24, 20):
         shot = drawn_rows(activity, height)
         header = find(shot, "Timeline")
-        nav = find(shot, "1 Track")
+        nav = find(shot, "1 Steps")
         steps = [
             target
             for target in shot.targets
@@ -572,9 +570,9 @@ def page_rows(activity, page, height=40, **view):
 def test_the_track_page_lists_chapters_and_the_open_ones_steps():
     drawn = page_rows(ALL["mid_work"], "track", chosen="chapter:2")
     rows = texts(drawn)
-    start = find(drawn, "Track")
+    start = find(drawn, "Chapters")
     assert rows[start : start + 14] == [
-        line("Track", "3 chapters"),
+        line("Chapters", "3 chapters"),
         line("Timeline  ──────────?────?─?───•┄┄◇"),
         line(),
         line("  ✓ Looking around      ━━━━━━", "21s ›"),
@@ -595,7 +593,7 @@ def test_the_track_page_lists_chapters_and_the_open_ones_steps():
     assert style_of(chosen, "•") == "class:panel-accent"
     assert style_of(drawn.rows[start + 3], "✓") == "class:panel-passed"
     assert style_of(drawn.rows[start + 3], "━") == "class:panel-dim"
-    assert style_of(drawn.rows[start], "Track") == "class:panel-accent"
+    assert style_of(drawn.rows[start], "Chapters") == "class:panel-accent"
     assert rows[-2] == line("Esc back · ↑↓ · Enter open · p stop")
 
 
@@ -626,18 +624,68 @@ def test_another_chapter_opens_in_place_of_the_running_one():
     rows = texts(page_rows(activity, "track", chosen="chapter:1", opened="chapter:1"))
     at = rows.index(line("› ✓ First change        ━━━━", "13s ›"))
     # The chapter begins with the question before its first edit (0:21).
-    assert rows[at + 1].startswith("      0:21 names.py +14 −9") and rows[at + 1].endswith("›  ")
+    assert "0:21 Approval" in rows[at + 1] and "approved" in rows[at + 1]
+    assert "0:22 Edited …/names.py" in rows[at + 2] and "+14 −9" in rows[at + 2]
+    assert "Wrote docs/parser.md" in rows[at + 4] and "+18" in rows[at + 4]
     assert not any("You said yes to pytest" in row for row in rows)
+
+
+def test_enter_expands_each_completed_chapter_and_can_close_it_again():
+    panel, *_ = panel_for(ALL["done"])
+    panel.enter()
+    press(panel, "v")
+    for index, chapter in enumerate(ALL["done"].chapters):
+        assert panel.view.chosen == f"chapter:{index}"
+        press(panel, "enter")
+        steps = [c for c in panel.last.choices if c.kind == "step"]
+        assert steps and panel.chosen().enter == "close"
+        assert all(c.action[0] == "track-step" for c in steps)
+        if index == 0:
+            assert len(steps) == 4 and "Read src/parser/names.py" in steps[0].about
+        if chapter.title == "Writing the reply":
+            assert "Model replied" in steps[0].about
+        press(panel, "enter")
+        assert not any(c.kind == "step" for c in panel.last.choices)
+        press(panel, "down")
+
+
+def test_running_chapter_can_be_collapsed_even_when_it_has_a_live_preview():
+    panel, *_ = panel_for(ALL["mid_work"])
+    panel.enter()
+    press(panel, "v", "down", "down")
+    assert any("Running pytest" in line for line in texts(panel.last))
+    press(panel, "enter")
+    assert any("Command started" in line for line in texts(panel.last))
+    press(panel, "enter")
+    assert panel.chosen().enter == "open"
+    assert not any(c.kind == "step" for c in panel.last.choices)
+
+
+def test_short_chapters_page_shows_the_first_step_below_the_expanded_heading():
+    drawn = page_rows(ALL["done"], "track", 13, chosen="chapter:5", opened="chapter:5")
+    assert "Model replied" in texts(drawn)[find(drawn, "Writing the reply") + 1]
+
+
+def test_opening_a_chapter_clears_the_filter_and_shows_the_selected_step():
+    panel, *_ = panel_for(ALL["done"])
+    panel.enter()
+    press(panel, "v", "v")
+    assert panel.view.filter and panel.view.chosen == "chapter:0"
+    press(panel, "enter", "down")
+    assert not panel.view.filter and "Read src/parser/names.py" in panel.chosen().about
+    press(panel, "enter")
+    assert panel.view.page is None
+    assert panel.view.chosen == panel.view.opened == "event:task:2:call:r1"
 
 
 def test_the_filter_shows_only_the_steps_of_one_kind():
     rows = texts(page_rows(ALL["keep_an_eye"], "track", filter=2))  # runs
-    assert line("Track", "3 chapters · runs") in rows
+    assert line("Chapters", "3 chapters · runs") in rows
     assert line("    0:38 Ran pytest -q: failed ✗", "8s ›") in rows
     assert not any("Edited names.py" in row for row in rows)
 
 
-def test_the_rules_page_lists_only_what_is_set_and_the_fence():
+def test_the_rules_page_groups_active_and_disabled_rules_with_actions():
     activity = ALL["held"]
     rules = activity.rules + (
         Rule("r2", "fails", "", "hold", 2, "when a test run fails 2 times", False, None),
@@ -648,35 +696,37 @@ def test_the_rules_page_lists_only_what_is_set_and_the_fence():
     drawn = page_rows(replace(activity, rules=rules, budgets=budgets), "rules", chosen="rule:r1")
     rows = texts(drawn)
     start = find(drawn, "Rules")
-    assert rows[start : start + 16] == [
-        line("Rules", "4 set"),
+    assert rows[start : start + 18] == [
+        line("Rules", "3 on · 1 off"),
         line(),
-        line("Stops"),
-        line("› before any change to names.py", "›"),
-        line("  when a test run fails 2 times", "off ›"),
+        line("Stop points · pause the task"),
+        line("› before any change to", "On ›"),
+        line("  src/parser/names.py"),
+        line("  Task paused here"),
+        line("  when a test run fails 2 times", "Off ›"),
         line(),
         line("Limits"),
-        line("  agent time 10:00", "1:02 of 10:00 ›"),
+        line("  agent time 10:00", "On ›"),
+        line("  1:02 of 10:00"),
         line(),
-        line("Watches"),
-        line("  ○ pytest -q passes", "›"),
+        line("Watches · notify only"),
+        line("  ○ pytest -q passes", "On ›"),
         line(),
         line("Add a stop point", "›"),
-        line("Fence  not set", "›"),
-        line(),
-        line(),
+        line("Create custom rule", "›"),
+        line("Actions by scope", "›"),
     ]
-    assert style_of(drawn.rows[start + 2], "Stops") == "class:panel-dim"
+    assert style_of(drawn.rows[start + 2], "Stop points") == "class:panel-dim"
     assert style_of(drawn.rows[start + 3], "before") == "class:panel-accent"
-    assert style_of(drawn.rows[start + 4], "when") == "class:panel-dim"  # off
-    assert rows[-2] == line("Esc back · Enter turn off · p stop")
+    assert style_of(drawn.rows[start + 6], "when") == "class:panel-dim"  # off
+    assert rows[-2] == line("Enter turn off · d remove · Esc back")
     empty = texts(page_rows(ALL["mid_work"], "rules"))
     assert line("Rules", "none set") in empty and line("Add a stop point", "›") in empty
 
 
-def test_the_fence_opens_to_its_ladder():
+def test_actions_by_scope_preserves_the_ladder():
     rows = texts(page_rows(ALL["mid_work"], "rules", chosen="row:fence", opened="row:fence"))
-    at = rows.index(line("Fence  not set", "›"))
+    at = rows.index(line("Actions by scope", "›"))
     ladder = rows[at + 1 : at + 7]
     assert [row.split()[0] for row in ladder] == [
         "network",
@@ -689,63 +739,17 @@ def test_the_fence_opens_to_its_ladder():
     assert ladder[-1] == line("  look       ○○○○○", "5")
 
 
-def test_the_agent_page_has_eight_rows_at_most_from_the_agents_facts():
-    activity = ALL["mid_work"]
-    rows = texts(page_rows(activity, "agent"))
-    start = rows.index(line("Agent"))
-    assert rows[start + 2 : start + 5] == [
-        line("Model     coder · 6 calls", "›"),
-        line("Works as  Build · Ask", "›"),
-        line("Context   9.3k of 80k tokens (12%)", "›"),
-    ]
-    facts = (
-        ("Model", "ollama/coder · 6 calls", ()),
-        ("Works as", "Build · Ask · strict off", ()),
-        ("Context", "9.3k of 80k tokens (12%)", ()),
-        ("Tools", "18 tools", ("read", "edit")),
-        ("Servers", "1 MCP · 0 language", ("github · on",)),
-        ("Skills", "2", ("release", "notes")),
-        ("Memory", "off", ()),
-        ("Instructions", "1 file", ("AGENTS.md",)),
-        ("Ninth", "never shown", ()),
-    )
-    drawn = page_rows(activity, "agent", facts=facts, chosen="agent:Tools", opened="agent:Tools")
-    rows = texts(drawn)
-    start = rows.index(line("Agent"))
-    assert rows[start + 2 : start + 13] == [
-        line("Model     ollama/coder · 6 calls", "›"),
-        line("Works as  Build · Ask · strict off", "›"),
-        line("Context   9.3k of 80k tokens (12%)", "›"),
-        line("Tools     18 tools", "›"),
-        line("  read"),
-        line("  edit"),
-        line("Servers   1 MCP · 0 language", "›"),
-        line("Skills    2", "›"),
-        line("Memory    off", "›"),
-        line("Instructions 1 file", "›"),
-        line(),
-    ]
-
-
-def test_the_session_page_lists_tasks_scores_and_export():
+def test_folded_prompts_show_titles_and_export_without_a_second_heading_or_scores():
     activity = replace(
         ALL["done"],
         earlier=(TaskRow("Add a quiet flag", 146_000, 2, 9, 1, "done", 12),),
     )
-    drawn = page_rows(activity, "session", chosen="row:scores", opened="row:scores")
+    drawn = page_rows(activity, "track", chosen="session:current", opened="history")
     rows = texts(drawn)
-    start = rows.index(line("Session", "2 tasks · 3:56"))
-    assert rows[start + 2 : start + 11] == [
-        line("✓ Add a quiet flag", "2:26"),
-        line("✓ Lower the names in the…", "1:30 ›"),
-        line(),
-        line("Guesses  you 5 of 6 · steps 9 of 9", "›"),
-        line("  When you'd be needed  right 5 of 6"),
-        line("  the last: ✓✓✗✓✓✓"),
-        line("  Next step guessed     9 of 9 times"),
-        line(),
-        line("Export this task", "›"),
-    ]
+    assert any("▸ 1  Add a quiet flag" in row and "✓ 2:26" in row for row in rows)
+    assert any("▸ 2  " in row and activity.title[:10] in row for row in rows)
+    assert any("Export latest task" in row for row in rows)
+    assert not any("Guesses" in row or "Task history" in row for row in rows)
 
 
 def test_a_long_page_scrolls_to_keep_its_chosen_row_in_view():
@@ -770,7 +774,7 @@ def test_the_chooser_offers_the_kinds_that_fit_the_chosen_row():
     )
     drawn = drawn_rows(activity, view=View(browsing=True, chooser=options, chosen="pick:1"))
     rows = texts(drawn)
-    start = rows.index(line("Hold the task"))
+    start = rows.index(line("Stop points · pause the task"))
     assert rows[start + 2 : start + 5] == [
         line("  before pytest -q runs again", "›"),
         line("› when pytest -q fails 2 times", "›"),
@@ -828,9 +832,9 @@ def test_the_key_rows_words_are_their_own_targets():
     assert drawn.targets.at(5, 0) is None
     overlay = drawn_rows(ALL["mid_work"], view=View(overlay=True))
     assert "Ctrl-G browse" in texts(overlay)[-2] and "F2 close" in texts(overlay)[-2]
-    index = find(drawn, "1 Track")
-    for page in PAGES:
-        x = cells_of(drawn.rows[index], page.title())[0]
+    index = find(drawn, "1 Steps")
+    for page in ("activity", "rules"):
+        x = cells_of(drawn.rows[index], "Steps" if page == "activity" else page.title())[0]
         assert drawn.targets.at(x, index).action == ("press", f"index:{page}", ("page", page))
 
 
@@ -845,7 +849,7 @@ def test_a_glyph_wider_than_one_cell_turns_every_mark_plain(monkeypatch):
     rows = texts(drawn_rows(ALL["mid_work"]))
     assert line("Plan  ====== ====== >----", "2 of 3 done") in rows
     assert any("> " in row and "pytest" in row for row in rows)
-    assert rows[-4] == line("1 Track  2 Rules  3 Agent  4 Session")
+    assert rows[-4] == line("1 Steps  3 Rules")
     done = texts(drawn_rows(ALL["done"]))
     assert any("v " in row and "pytest" in row for row in done)
     assert text(timeline(ALL["done"])) == line("Timeline  -----?-?---x-?-?----v--")
@@ -1145,11 +1149,13 @@ def test_f3_then_arrows_and_enter_open_a_page_and_esc_goes_back_one_level_at_a_t
     press(panel, "up", "enter")
     assert panel.view.opened == panel.view.chosen
     press(panel, "escape", "2")
+    assert panel.view.page is None and "Timelines unavailable" in panel.view.said
+    press(panel, "3")
     assert panel.view.page == "rules"
     press(panel, "escape")
     assert panel.view.page is None and panel.view.browsing
     assert panel.chosen().kind == "step"
-    press(panel, "1")
+    press(panel, "v")
     assert panel.view.page == "track" and panel.view.chosen == "chapter:0"
     press(panel, "down", "enter")
     assert panel.view.opened == "chapter:1"
@@ -1170,10 +1176,10 @@ def test_f3_then_arrows_and_enter_open_a_page_and_esc_goes_back_one_level_at_a_t
 def test_f3_leaves_at_once_and_a_typed_letter_goes_to_the_message_box():
     panel, app, model, clock = panel_for(ALL["mid_work"])
     panel.enter()
-    press(panel, "3")
-    assert panel.view.page == "agent"
+    press(panel, "v")
+    assert panel.view.page == "track"
     press(panel, "f3")
-    assert not panel.view.browsing and panel.view.page == "agent"
+    assert not panel.view.browsing and panel.view.page == "track"
     for letter in ("y", "s", "n"):
         panel.enter()
         press(panel, letter)
@@ -1189,7 +1195,7 @@ def test_the_panel_never_takes_the_keys_while_a_question_waits():
     panel.enter()
     assert not panel.view.browsing
     drawn = panel.drawn(WIDTH, 40)
-    click(panel, 10, find(drawn, "Track "))
+    click(panel, 10, find(drawn, "1 Steps"))
     assert not panel.view.browsing and panel.view.page is None
 
 
@@ -1217,14 +1223,16 @@ def test_a_note_is_written_in_a_one_line_field_and_sent_with_enter():
     controls = Controls()
     panel, app, model, clock = panel_for(ALL["mid_work"], controls=controls)
     panel.enter()
-    press(panel, "1")
+    press(panel, "v")
     panel.view.chosen = "step:s1"
     press(panel, "m")
     assert panel.view.field == ""
     press(panel, "k", "h", "x", "backspace", " ", "p", "enter")
     assert panel.view.field is None
     assert controls.calls == [("note", "0:38, Running pytest -q", "kh p", "next")]
-    press(panel, "m", "z", "escape")
+    press(panel, "m", "w", "t")
+    assert panel.view.field == "wt"
+    press(panel, "escape")
     assert panel.view.field is None and len(controls.calls) == 1
     assert panel.view.browsing  # Esc only dropped the note
 
@@ -1234,7 +1242,7 @@ def test_p_opens_a_chooser_of_stop_points_for_the_chosen_step_and_adds_one():
     panel, app, model, clock = panel_for(ALL["mid_work"], controls=controls)
     tool_call(panel, 7, "s1", "shell", {"command": "pytest -q"})
     panel.enter()
-    press(panel, "1")
+    press(panel, "v")
     panel.view.chosen = "step:s1"
     press(panel, "p")
     words = [option[0] for option in panel.view.chooser]
@@ -1245,20 +1253,20 @@ def test_p_opens_a_chooser_of_stop_points_for_the_chosen_step_and_adds_one():
     assert panel.view.chooser == () and panel.view.page == "track"
     # On an edit, the file's and its folder's.
     tool_call(panel, 8, "e1", "edit", {"path": "src/parser/names.py"})
-    panel.view.opened, panel.view.chosen = "chapter:1", "step:approval-e1"
-    press(panel, "p")
+    panel.view.chosen = "chapter:1"
+    press(panel, "enter", "down", "p")
     words = [option[0] for option in panel.view.chooser]
     assert words[:2] == ["before any change to names.py", "before any change in src/parser/"]
 
 
-def test_w_watches_the_chosen_step_in_the_model_and_enter_on_a_rule_turns_it_off():
+def test_t_watches_the_chosen_step_in_the_model_and_enter_on_a_rule_turns_it_off():
     controls = Controls()
     panel, app, model, clock = panel_for(ALL["held"], controls=controls)
     tool_call(panel, 7, "s1", "shell", {"command": "pytest -q"})
     panel.enter()
-    press(panel, "1")
-    panel.view.opened, panel.view.chosen = "chapter:2", "step:approval-1"
-    press(panel, "w")
+    press(panel, "v")
+    panel.view.chosen = "chapter:2"
+    press(panel, "enter", "down", "t")
     assert [option[0] for option in panel.view.chooser] == [
         "pytest -q passes",
         "pytest -q fails",
@@ -1266,13 +1274,13 @@ def test_w_watches_the_chosen_step_in_the_model_and_enter_on_a_rule_turns_it_off
         "pytest -q runs longer than usual",
     ]
     rows = texts(panel.drawn(WIDTH, 40))
-    assert line("Tell me when") in rows
+    assert line("Watches · notify only") in rows
     press(panel, "enter")
     assert model.watched == [
         {"kind": "watch", "subject": "pytest -q", "action": "tell", "value": "passes"}
     ]
     assert panel.view.chooser == () and controls.calls == []
-    press(panel, "2")
+    press(panel, "3")
     assert panel.view.page == "rules"
     panel.view.chosen = "rule:r1"
     press(panel, "enter")
@@ -1281,66 +1289,95 @@ def test_w_watches_the_chosen_step_in_the_model_and_enter_on_a_rule_turns_it_off
     panel, app, model, clock = panel_for(ALL["mid_work"], controls=controls)
     tool_call(panel, 8, "e1", "edit", {"path": "src/parser/names.py"})
     panel.enter()
-    press(panel, "1")
-    panel.view.opened, panel.view.chosen = "chapter:1", "step:approval-e1"
-    press(panel, "w")
+    press(panel, "v")
+    panel.view.chosen = "chapter:1"
+    press(panel, "enter", "down", "t")
     assert [option[0] for option in panel.view.chooser] == [
         "names.py is read or changed",
         "names.py is read",
         "names.py changes",
     ]
-    # Enter on a watch stops it.
+    # Enter on a watch asks before ending it.
     watching, app, model, clock = panel_for(ALL["watch_fired"], controls=Controls())
     watching.enter()
-    press(watching, "2")
+    press(watching, "3")
     watching.view.chosen = "rule:w1"
     press(watching, "enter")
+    assert not model.unwatched
+    press(watching, "down", "enter")
     assert model.unwatched == ["w1"] and watching.controls.calls == []
 
 
-AGENT_FACTS = {
-    "model": "ollama/coder",
-    "model_calls": "6",
-    "mode": "Build",
-    "permissions": "Ask",
-    "strict": "off",
-    "sandbox": "not in use",
-    "context": "9.3k of 80k tokens (12%)",
-    "limits": "50 model calls · 30:00",
-    "tools": "18 tools",
-    "tool_names": ["read", "edit"],
-    "mcp": ["github · on"],
-    "language_servers": [],
-    "skills": ["release"],
-    "hooks": [],
-    "memory": "off",
-    "instructions": ["AGENTS.md"],
-    "subagents": [],
-}
+def test_delete_a_selected_rule_defaults_to_keep_and_requires_explicit_removal():
+    controls = Controls()
+    panel, *_ = panel_for(ALL["held"], controls=controls)
+    panel.enter()
+    press(panel, "3", "d")
+    assert panel.view.chosen == "keep-rule"
+    confirmation = "".join(texts(panel.drawn(WIDTH, 24)))
+    assert "Remove this rule?" in confirmation and "will stay paused" in confirmation
+    press(panel, "enter", "d", "down", "escape")
+    assert panel.view.chosen == "rule:r1" and not controls.calls
+    press(panel, "d", "down", "enter")
+    assert controls.calls == [("remove_rule", "r1")]
+    assert panel.view.opened is None
 
 
-def test_the_agent_page_asks_for_the_agents_facts_at_most_every_five_seconds():
-    controls = Controls(facts=AGENT_FACTS)
+def test_fence_in_stop_points_uses_the_boundary_below_the_selected_action():
+    controls = Controls()
+    panel, *_ = panel_for(ALL["mid_work"], controls=controls)
+    panel.enter()
+    press(panel, "3", "p")
+    rows = texts(panel.drawn(WIDTH, 40))
+    assert line("Fence · pause at this level or higher") in rows
+    assert "Fence  not set" not in "".join(rows)
+    press(panel, *(["down"] * (len(panel.view.chooser) - 1)), "enter")
+    assert controls.calls == [("add_rule", "fence", "outside", None)]
+
+
+def test_custom_rule_keyboard_field_owns_shortcuts_and_saves_explicitly():
+    controls = Controls()
+    calls = []
+
+    def add_rule(*args, **kwargs):
+        calls.append((args, kwargs))
+        return Result(True)
+
+    controls.add_rule = add_rule
+    panel, *_ = panel_for(ALL["mid_work"], controls=controls)
+    panel.enter()
+    press(panel, "3", "down", "enter", "enter", "down", "down", "down", "enter")
+    press(panel, "enter", *"pytest -q 13", "enter", "down", "enter", "backspace", "0", "enter")
+    press(panel, "down", "enter")
+    assert not calls and "Failures must" in "".join(texts(panel.drawn(WIDTH, 40)))
+    press(panel, "up", "enter", "backspace", "4", "enter", "down", "enter")
+    assert calls == [(("consecutive_fails", "pytest -q 13", 4), {"action": "hold"})]
+    assert panel.view.rule_draft is None and not panel.view.search_query
+
+
+def test_custom_rule_can_cancel_edit_then_save_a_file_watch():
+    panel, _, model, _ = panel_for(ALL["mid_work"], controls=Controls())
+    panel.enter()
+    press(panel, "3", "down", "enter", "down", "enter", *"src/a.py", "enter")
+    press(panel, "enter", "w", "escape", "down", "enter", "down", "enter")
+    assert model.watched == [
+        {"kind": "watch", "action": "tell", "subject": "src/a.py", "value": "changed"}
+    ]
+    assert panel.view.rule_draft is None
+    press(panel, "enter", "enter", "escape", "escape")
+    assert panel.view.page == "rules" and panel.view.rule_draft is None
+
+
+def test_activity_navigation_does_not_poll_for_agent_details():
+    controls = Controls()
     panel, app, model, clock = panel_for(ALL["mid_work"], controls=controls)
     panel.enter()
-    press(panel, "3")
-    assert controls.calls == [("agent_facts",)]
-    rows = texts(panel.drawn(WIDTH, 40))
-    assert line("Model     ollama/coder · 6 calls", "›") in rows
-    assert line("Tools     18 tools", "›") in rows
-    assert line("Servers   1 MCP · 0 language", "›") in rows
-    assert line("Instructions 1 file", "›") in rows
-    panel.tick()
-    clock[0] += 4
-    panel.tick()
-    assert controls.calls == [("agent_facts",)]
-    clock[0] += 1.5
-    panel.tick()
-    assert controls.calls == [("agent_facts",)] * 2
-    press(panel, "escape")
-    clock[0] += 6
-    panel.tick()
-    assert len(controls.calls) == 2
+    for key in ("1", "v", "2", "3"):
+        press(panel, key)
+        clock[0] += 6
+        panel.tick()
+        assert "Agent details" not in "".join(texts(panel.drawn(WIDTH, 40)))
+    assert not controls.calls
 
 
 def test_export_writes_the_tasks_record_and_says_where():
@@ -1348,7 +1385,7 @@ def test_export_writes_the_tasks_record_and_says_where():
     panel, app, model, clock = panel_for(ALL["done"], controls=controls)
     panel.feed({"seq": 41, "ts_ms": 1, "kind": {"type": "user_message", "text": "go"}})
     panel.enter()
-    press(panel, "4")
+    panel.open_page("track", "history")
     panel.view.chosen = "export"
     press(panel, "enter")
     assert controls.calls == [("export_task", 41)]
@@ -1384,15 +1421,15 @@ def click(panel, x, y):
 def test_a_click_acts_on_release_only_over_the_target_it_pressed():
     panel, app, model, clock = panel_for(ALL["mid_work"], controls=Controls())
     drawn = panel.drawn(WIDTH, 40)
-    nav = find(drawn, "1 Track")
-    track, rules = (cells_of(drawn.rows[nav], name)[0] for name in ("Track", "Rules"))
+    nav = find(drawn, "1 Steps")
+    track, rules = (cells_of(drawn.rows[nav], name)[0] for name in ("Steps", "Rules"))
     mouse(panel, "down", track, nav)
     mouse(panel, "up", rules, nav)
     assert panel.view.page is None
     mouse(panel, "up", track, nav)  # a release with no press of its own
     assert panel.view.page is None
-    click(panel, track, nav)
-    assert panel.view.page == "track" and panel.view.browsing
+    click(panel, rules, nav)
+    assert panel.view.page == "rules" and panel.view.browsing
     drawn = panel.drawn(WIDTH, 40)
     footer = len(drawn.rows) - 2
     click(panel, cells_of(drawn.rows[footer], "Esc back")[0], footer)
@@ -1404,7 +1441,7 @@ def test_a_click_on_a_step_goes_to_it_in_the_conversation():
     panel, app, model, clock = panel_for(ALL["mid_work"])
     panel.lines["s1"] = "the run's line"
     panel.enter()
-    press(panel, "1")
+    press(panel, "v")
     drawn = panel.drawn(WIDTH, 40)
     click(panel, 12, find(drawn, "0:38 Running pytest -q"))
     assert panel.conversation.shown == ["the run's line"]
@@ -1418,7 +1455,7 @@ def test_the_held_cards_words_and_the_wheel():
     click(panel, cells_of(drawn.rows[words], "one step")[0] + 1, words)
     assert controls.calls == [("step",)]
     panel.enter()
-    press(panel, "1")
+    press(panel, "v")
     assert panel.view.chosen == "chapter:0"
     mouse(panel, "wheel", 5, 5)
     assert panel.view.chosen == "row:open"

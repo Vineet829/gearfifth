@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from .protocol import GearFifthError
 from .providers.common import redact_records
+from .runner_reports import valid_counts, without_report
 
 PAGE_BYTES = 16 * 1024
 PAGE_RECORDS = 20
@@ -209,6 +210,43 @@ def _browser_frames(value) -> list[dict]:
     return frames
 
 
+def _failure_excerpt(result, output: str, tool: str) -> str:
+    """A few lines of recorded output, never an inferred cause or a raw error payload."""
+    code = result.get("exit_code")
+    error = result.get("error") or {}
+    if isinstance(error, dict) and error.get("code") == "cancelled":
+        return ""
+    if result.get("status") != "failed" and not error and not (type(code) is int and code):
+        return ""
+    from .presentation import sanitize
+
+    # Redaction has already run on the complete output, before any clipping.
+    # Only scan a bounded tail even when the saved record spans many pages.
+    tail = output[-4096:]
+    lines = sanitize(tail).splitlines()
+    if len(output) > len(tail) and len(lines) > 1:
+        lines.pop(0)  # the first line may start halfway through a word
+    counts = result.get("test_counts")
+    if tool == "shell" and not result.get("truncated") and valid_counts(counts, code):
+        lines = without_report(lines, counts)
+    excerpt = []
+    for line in reversed(lines):
+        text = line.strip()
+        if not text or text == "[output truncated]":
+            continue
+        if tool == "shell" and (
+            text == "stderr:"
+            or text == (f"exit {code}" if type(code) is int else "exit unknown")
+            or text.startswith(("[saved output id=", "[command log unavailable;"))
+            or re.fullmatch(r"={3,} (?:short test summary info|FAILURES|ERRORS) ={3,}", text)
+        ):
+            continue
+        excerpt.append(_text(line.rstrip().expandtabs(4), 120))
+        if len(excerpt) == 3:
+            break
+    return "\n".join(reversed(excerpt))
+
+
 def inspect_details(session, *, event_seq=None, offset=0, before_seq=None, **unknown):
     """Read immutable recorded output; offsets are UTF-8 bytes, not characters."""
     if unknown:
@@ -245,7 +283,9 @@ def inspect_details(session, *, event_seq=None, offset=0, before_seq=None, **unk
         raise GearFifthError("invalid_arguments", "No recorded tool output at that event")
     # A live session keeps original values in memory. Use the persisted representation
     # before counting bytes so a credential cannot straddle two visible pages.
-    text, size = _page(redact_records(selected[0]["kind"]["result"]["output"]), offset)
+    result = selected[0]["kind"]["result"]
+    output = redact_records(result["output"])
+    text, size = _page(output, offset)
     end = offset + len(text.encode())
     page = {
         **base,
@@ -255,6 +295,9 @@ def inspect_details(session, *, event_seq=None, offset=0, before_seq=None, **unk
         "next_offset": end if end < size else None,
     }
     if offset == 0:
+        excerpt = _failure_excerpt(result, output, page["record"]["tool"])
+        if excerpt:
+            page["failure_excerpt"] = excerpt
         if (
             selected[0]["kind"]["type"] == "tool_finished"
             and page["record"]["tool"] == "browser"

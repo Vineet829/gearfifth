@@ -39,13 +39,11 @@ and setup errors fail closed.
 
 ## Linux filesystem contract
 
-The sandbox receives a fresh filtered directory layout. Each admitted regular
-file is pinned with a no-follow file descriptor and mounted separately. The
-directory layout is immutable, so new host files cannot appear in an already
-prepared view. Normal Git/ignore rules apply. Credential paths, `.git`,
-`.gearfifth`, `.config`, `.env*`, key files, symlinks and special files are excluded;
-a candidate hardlinked file fails the launch. The existing common file policy
-and bounded walker are reused.
+The command sees a filtered view of the project. New files created on the
+host do not appear in an already prepared view. Ignore rules apply.
+Credential paths, `.git`, `.gearfifth`, `.config`, `.env*`, key files,
+symbolic links and special files are excluded. A hardlinked file can
+prevent a command from starting.
 
 | Setting | Shell access to project files |
 | --- | --- |
@@ -95,44 +93,23 @@ otherwise left out. A private `/proc` exposes only sandbox processes;
 `/dev` contains bubblewrap's minimal devices. Host runtime socket directories
 and the Docker socket are not mounted.
 
-Workspace enumeration is capped at 12,000 entries, 64 levels and 4,096 regular files,
-further reduced to leave descriptor headroom under the current process limit.
-Mount arguments are capped at 2 MiB. Exceeding a limit refuses the command;
-there is no partial view presented as complete. Use a smaller workspace when a
-project exceeds these limits. Preparation runs off the event loop, checks
-cancellation, and closes every acquired descriptor on failure or cancellation.
+Large projects can exceed the sandbox limits of 12,000 entries, 64 levels
+or 4,096 regular files. System limits can reduce these further. If the
+sandbox refuses to start, try a smaller workspace. If a required platform
+feature is unavailable, follow the installation guidance in the error.
+Gear Fifth does not silently run the command on the host.
 
-Gear Fifth passes its mount specification to bubblewrap in a sealed memory file,
-so it cannot change after it was checked. This needs `memfd_create` and file
-seals (Linux 3.17 or newer). Python builds made against older C headers, such as
-some that uv installs, leave out the names of these calls and flags; Gear Fifth
-then uses the kernel's own numbers for them, and the C library's
-`memfd_create`. Where neither exists, the sandbox is refused with a line that
-says so and how to reinstall Gear Fifth with a Python that has them, for example
-`uv tool install --reinstall --python /usr/bin/python3
-git+https://github.com/Vineet829/gearfifth`; Sandbox is then not available.
+Network access is on by default. Set `network = false` in `[isolation]`
+to disable it. With networking enabled, sandboxed commands can exchange
+data with external services and local services, including abstract Unix
+sockets. Do not run untrusted project code on the assumption that a
+filesystem restriction also blocks communication.
 
-The sandbox has the network on, so a command can download and upload;
-`network = false` in `[isolation]` turns it off with a network namespace of its
-own. The sandbox drops capabilities,
-disables nested user namespaces and uses a new session and PID namespace.
-Foreground commands, hooks, language servers and detached jobs use the common
-Executor launch contract. Timeout/cancellation kills the process group; the
-namespace boundary also terminates descendants that create another session,
-as soon as the command ends. Commands in the sandbox therefore get the
-`GEARFIFTH_RUN` variable but not the marker descriptor that commands outside it
-inherit: with the network on, the sandbox shares abstract Unix sockets with the
-computer, and a command could hand the descriptor to a process outside, which
-Gear Fifth would then stop as one the command left running.
-Background supervisors inherit the same prepared mount descriptors, the job's
-own temporary folder and the scratch lease. A background job's processes live in
-the sandbox's own PID namespace and end with its supervisor: if the supervisor is
-killed, the job's command ends with it. A later look reports the job `unknown`
-and says so: the command is no longer running, its folder was removed, and how
-far it got is unknown. On macOS the same job keeps running and is found and
-stopped from its record (see [background jobs](BACKGROUND_JOBS.md)). TDD still
-excludes background jobs. These controls follow the
-[bubblewrap documentation](https://github.com/containers/bubblewrap/blob/main/bwrap.xml).
+In the Linux sandbox, child processes end with their command. If a
+background job loses its supervisor, its command ends and its outcome can
+remain unknown. On macOS it can continue running. See
+[background jobs](BACKGROUND_JOBS.md) and the
+[bubblewrap reference](https://github.com/containers/bubblewrap/blob/main/bwrap.xml).
 
 ## Windows through WSL2
 

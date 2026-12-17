@@ -938,3 +938,26 @@ def test_your_own_mcp_server_command_is_a_full_path_or_a_program_name(folders, c
             load_config(root, home=home)
     # A project's own declaration may name its own file: its question shows that file.
     validate_mcp_servers({"docs": {"command": command}})
+
+
+def test_command_rules_merge_restrictions_and_only_personal_settings_can_grant(folders):
+    root, home = folders
+    write_config(home, '[command_rules]\nallow=["git status"]\ndeny=["git push"]')
+    write_config(root, '[command_rules]\nask=["npm install"]\ndeny=["git commit"]')
+    assert load_config(root, home=home)["command_rules"]["deny"] == ["git push"]
+    assert load_config(root, home=home, trust_project=True)["command_rules"] == {
+        "allow": ["git status"],
+        "ask": ["npm install"],
+        "deny": ["git commit", "git push"],
+    }
+    write_config(root, '[command_rules]\nallow=["echo hello"]')
+    with pytest.raises(GearFifthError, match="Project config cannot set command_rules.allow"):
+        load_config(root, home=home, trust_project=True)
+
+
+@pytest.mark.parametrize("entry", ["", "echo *", "a && b", "a;b", "echo $HOME", "a  b", "a > b"])
+def test_command_rules_reject_operator_or_ambiguous_patterns(folders, entry):
+    root, home = folders
+    write_config(home, f'[command_rules]\nallow=["{entry}"]')
+    with pytest.raises(GearFifthError, match="literal words"):
+        load_config(root, home=home)

@@ -360,9 +360,14 @@ def _options(target: argparse.ArgumentParser, command: str | None, *, every: boo
             action="store_true",
             help="start with Auto permissions: run on this computer without asking, except "
             "before what cannot be undone, changes outside this folder or to protected files, "
-            "and what reaches other computers; a program the rules do not know, such as what "
-            "make or npm run starts, can change anything you can. Shift-Tab switches "
+            "unrecognized commands, and what reaches other computers. Builds and tests "
+            "can run project code with your permissions. Shift-Tab switches "
             "between Ask and Auto",
+        )
+        session.add_argument(
+            "--deny-unapproved",
+            action="store_true",
+            help="refuse tool actions that would need an approval prompt under the current permissions",
         )
         session.add_argument(
             "--strict",
@@ -957,6 +962,7 @@ def validate_command(args: argparse.Namespace, command: str | None, words: list[
     for option in (
         "mode",
         "auto",
+        "deny_unapproved",
         "approval",
         "strict",
         "sandbox",

@@ -1,6 +1,6 @@
-"""The Jobs tab: the folder's background commands, read with the runtime's ``jobs`` method.
+"""Background commands for the folder, read with the runtime's ``jobs`` method.
 
-They are read while a task runs too, and only while the tab is open in a window that can
+They are read while a task runs too, and only while the list is open in a window that can
 be seen: after what can start, end or change one, and every two seconds while one runs (ten
 once it has run for five minutes). One reading is in flight at a time. None of it touches
 the message box.
@@ -17,10 +17,16 @@ POLL_SECONDS = 2.0
 # Once every command that runs has run for five minutes.
 SLOW_POLL_SECONDS = 10.0
 SETTLED_MS = 5 * 60 * 1000
-# What the tab keeps of one command's output; past it, a typed /jobs reads on.
+# What the panel keeps of one command's output; past it, a typed /jobs reads on.
 OUTPUT_CHARACTERS = 256 * 1024
 JOB_TOOLS = {"background", "jobs", "job_stop"}
 STREAMS = {"stdout", "stderr"}
+
+
+def initial_stream(job: JobRow) -> str:
+    """Open the error stream first for a failed command in either client."""
+    failed = job.state in ("failed", "timed_out") or (job.state == "exited" and job.exit_code)
+    return "stderr" if failed else "stdout"
 
 
 def job_output_data(output: dict) -> dict:
@@ -36,6 +42,43 @@ def job_output_data(output: dict) -> dict:
         "more": output.get("next") is not None,
         "note": output.get("note", ""),
     }
+
+
+def apply_output(output: dict, offset: int, result: dict, words: str = "") -> None:
+    """Validate a stream page and merge it into the opened job in either panel."""
+    output["loading"], output["note"] = False, ""
+    job, page = result.get("job"), result.get("output")
+    if (
+        words
+        or not isinstance(job, dict)
+        or not isinstance(page, dict)
+        or job.get("id") != output["id"]
+        or job.get("log_id") != page.get("id")
+        or page.get("stream") != output["stream"]
+        or not isinstance(page.get("text"), str)
+    ):
+        output["note"] = words or "Recorded output is unavailable."
+    else:
+        # A part read again, as its command runs, only grows.
+        parts = [part for part in output.get("parts") or [] if part[0] < offset]
+        parts.append((offset, shown(page["text"])))
+        following = page.get("next_offset")
+        output["parts"] = parts
+        output["next"] = following if type(following) is int else None
+        # A part that another one follows cannot change: it is not read again.
+        output["closed"] = output["next"] is not None
+        running = job.get("state") in {"starting", "running"}
+        if page.get("stored_bytes") != page.get("observed_bytes") or (
+            page.get("capture_complete") is False and not running
+        ):
+            output["note"] = "The runtime captured only part of this stream."
+        if output["next"] is not None and (
+            sum(len(text) for _, text in parts) >= OUTPUT_CHARACTERS
+        ):
+            output["note"] = (
+                f"Continue with /jobs {output['id']} {output['stream']} {output['next']}"
+            )
+            output["next"] = None
 
 
 class DesktopJobs:
@@ -127,10 +170,12 @@ class DesktopJobs:
             if offset is not None:
                 output.update(loading=False, note="Not connected.")
                 self.app.view.set_work(job_output=output)
+            else:
+                self._list({}, "Could not send the request to the runtime.")
             self._later()
 
     def _later(self) -> None:
-        """Look again in a moment, while the tab is open and a command runs."""
+        """Look again in a moment, while the list is open and a command runs."""
         if self.timer is not None or not self.visible:
             return
         now = time.time() * 1000
@@ -145,7 +190,8 @@ class DesktopJobs:
 
     def _tick(self) -> None:
         self.timer = None
-        if self.visible:
+        # A stop or an event-driven refresh may have settled the last running row.
+        if self.visible and (self.missed or any(row.running for row in self.work.job_rows or [])):
             self.read()
 
     def reply(self, pending, result: dict, error: dict | None = None) -> None:
@@ -168,7 +214,7 @@ class DesktopJobs:
         if not words:
             self._show(job_rows(result.get("jobs")), result)
         elif not self.visible:
-            pass  # read for the tab's count: there is nothing to say
+            pass  # The command list is no longer visible.
         elif self.work.job_rows is None:
             self.app.view.set_work(loading=False, message="", failed=failed, failed_detail=words)
         else:
@@ -184,10 +230,10 @@ class DesktopJobs:
             output = {}
         elif row.has_output and not output["stream"]:
             # It was opened before it had a log.
-            output = self._opened(row.id, "stdout")
+            output = self._opened(row.id, initial_stream(row))
         elif (
             output["stream"]
-            and (row.running or before.get(row.id) != row)
+            and (output.pop("final_read", False) or row.running or before.get(row.id) != row)
             and not (output.get("loading") or output.get("closed"))
         ):
             # All of it was read: what it printed since comes after its last part.
@@ -240,39 +286,7 @@ class DesktopJobs:
         if self.work.job_output is not output:
             return  # another row or stream was opened meanwhile
         before = job_output_data(output)
-        output["loading"], output["note"] = False, ""
-        job, page = result.get("job"), result.get("output")
-        if (
-            words
-            or not isinstance(job, dict)
-            or not isinstance(page, dict)
-            or job.get("id") != output["id"]
-            or job.get("log_id") != page.get("id")
-            or page.get("stream") != output["stream"]
-            or not isinstance(page.get("text"), str)
-        ):
-            output["note"] = words or "Recorded output is unavailable."
-        else:
-            # A part read again, as its command runs, only grows.
-            parts = [part for part in output.get("parts") or [] if part[0] < offset]
-            parts.append((offset, shown(page["text"])))
-            following = page.get("next_offset")
-            output["parts"] = parts
-            output["next"] = following if type(following) is int else None
-            # A part that another one follows cannot change: it is not read again.
-            output["closed"] = output["next"] is not None
-            running = job.get("state") in {"starting", "running"}
-            if page.get("stored_bytes") != page.get("observed_bytes") or (
-                page.get("capture_complete") is False and not running
-            ):
-                output["note"] = "The runtime captured only part of this stream."
-            if output["next"] is not None and (
-                sum(len(text) for _, text in parts) >= OUTPUT_CHARACTERS
-            ):
-                output["note"] = (
-                    f"Continue with /jobs {output['id']} {output['stream']} {output['next']}"
-                )
-                output["next"] = None
+        apply_output(output, offset, result, words)
         if job_output_data(output) != before:
             self.app.view.set_work(job_output=output)
 
@@ -295,6 +309,11 @@ class DesktopJobs:
         told = {row.id: row for row in job_rows([result.get("job")])}
         rows = [told.get(row.id, row) for row in self.work.job_rows or []]
         self.outdated = self.reading == ()
+        output = self.work.job_output
+        if output.get("id") == identifier and identifier in told and not told[identifier].running:
+            # The next list can match this stop reply exactly, even though the
+            # last output read started before the command wrote its final lines.
+            output["final_read"] = True
         self.app.view.set_work(job_rows=rows, job_stops=stops)
         if self.visible:
             self.read()

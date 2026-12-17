@@ -277,7 +277,9 @@ def main():
                 "installed wheel CLI coding/policy smoke",
                 [
                     python,
-                    "-I",
+                    # Ignore user packages and environment overrides, but let the
+                    # smoke script import program_env from its own directory.
+                    "-Es",
                     root / "scripts/smoke_cli.py",
                     "--binary",
                     venv / "bin/gearfifth",
@@ -293,7 +295,6 @@ def main():
                     "-m",
                     "pytest",
                     "-q",
-                    "--import-mode=importlib",
                     root / "tests/python/test_runtime_server.py",
                     root / "tests/python/test_session.py",
                     "-k",

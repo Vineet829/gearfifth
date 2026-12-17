@@ -15,6 +15,7 @@ from typing import Any
 
 from gearfifth import __version__
 from gearfifth.agent_profiles import CATALOGUE_SPEC, READ_TOOLS, ProfileCatalogue
+from gearfifth.command_lines import report_runner
 from gearfifth.config import DEFAULT_LIMITS
 from gearfifth.execution import environment, leftovers, passed_variables, sandbox_isolation
 from gearfifth.feature_settings import text_tool_call_settings
@@ -39,6 +40,7 @@ from gearfifth.policy import (
 from gearfifth.protocol import GearFifthError, add_usage, message, recorded_attempt, tool_result
 from gearfifth.providers.common import looks_like_tool_markup, own_fault
 from gearfifth.providers.presets import GENERIC_TOOL_HINT, PRESETS
+from gearfifth.runner_reports import reported_counts
 from gearfifth.tasks import wait_for_task
 from gearfifth.timelines import TIMELINE_ERRORS
 from gearfifth.tools import unknown_tool_message, validate_arguments
@@ -246,6 +248,8 @@ class Agent:
             previous_mode,
             config.get("approval", "always"),
             config.get("enforcement"),
+            command_rules=config.get("command_rules"),
+            deny_unapproved=config.get("deny_unapproved", False),
         )
         if self.mode != previous_mode:
             self.policy.set_mode(self.mode)
@@ -740,10 +744,11 @@ class Agent:
                     ]
                 ),
             )
+            check_context = self._context(cancel)
             await self._approve(
                 action,
                 {"name": "tdd_change_check", "effects": action["effects"]},
-                self._context(cancel),
+                check_context,
             )
         except GearFifthError as error:
             refused = error.code == "approval_rejected"
@@ -757,6 +762,8 @@ class Agent:
                     "type": "tool_started",
                     "call_id": call_id,
                     "tool": "tdd_change_check",
+                    **self._command_directory(action),
+                    "permission_source": check_context["permission_source"],
                     "fingerprint": action["fingerprint"],
                     "effects": action["effects"],
                     "summary": f"Undo {unit.label}, then run: {plan['command']}",
@@ -797,7 +804,12 @@ class Agent:
                 raise
             conclusion = "still passes" if passed else "fails"
             text = f"Without {unit.label} the test {conclusion} (exit {outcome['exit_code']}){reference}"
-            await self._record({"type": "tool_finished", "result": tool_result(call_id, text)})
+            result = tool_result(call_id, text)
+            counts = reported_counts(report_runner(plan["command"]), outcome)
+            if counts:
+                # The check can succeed precisely because the reverted tests failed.
+                result.update(test_counts=counts, test_exit_code=outcome["exit_code"])
+            await self._record({"type": "tool_finished", "result": result})
             return passed
 
         try:
@@ -1413,6 +1425,15 @@ class Agent:
             "is_error": True,
         }
 
+    def _command_directory(self, action: dict) -> dict:
+        """Record the resolved start folder, without saving a machine-specific root."""
+        if action["call"]["name"] not in {"shell", "background", "tdd_change_check"}:
+            return {}
+        folder = Path(action["cwd"])
+        if folder == self.workspace or not folder.is_relative_to(self.workspace):
+            return {}
+        return {"working_directory": folder.relative_to(self.workspace).as_posix()}
+
     def _context(self, cancel: asyncio.Event, *, mode: str | None = None) -> dict:
         return {
             "mode": "plan" if self._reviewing else mode or self.mode,
@@ -1439,10 +1460,11 @@ class Agent:
         the task's limit too.
         """
         restorable = await self._restorable(action, spec, context)
-        decision = self.policy.evaluate(action, spec, restorable=restorable)
+        decision = self.policy.evaluate(action, spec, restorable=restorable, include_source=True)
         if decision["decision"] == "deny":
             raise GearFifthError.from_dict(decision["error"])
         request = decision["request"] if decision["decision"] == "ask" else None
+        source = decision.get("permission_source")
         # Strict mode asks a destructive action a second time (policy.confirmation).
         while request is not None:
             await self._record({"type": "approval_requested", "request": request})
@@ -1507,7 +1529,13 @@ class Agent:
                         else DECLINED
                     ) + ("\n" + ASK_INSTEAD if proposed else "")
                 raise GearFifthError("approval_rejected", text) from error
+            if source != "command_rules.ask":
+                source = (
+                    "approved_session" if response.get("scope") == "session" else "approved_once"
+                )
             request = self.policy.confirmation(request)
+        if source:
+            context["permission_source"] = source
         context.update(approved=True, approval_fingerprint=action["fingerprint"])
 
     async def _restorable(self, action: dict, spec: dict, context: dict):
@@ -1938,8 +1966,14 @@ class Agent:
                     "call_id": call["id"],
                     "tool": call["name"],
                     "fingerprint": action["fingerprint"],
+                    **self._command_directory(action),
                     "effects": action["effects"],
                     "summary": action["summary"],
+                    **(
+                        {"permission_source": context["permission_source"]}
+                        if context.get("permission_source")
+                        else {}
+                    ),
                     **({"read_only": True} if action.get("read_only") else {}),
                     **(
                         {"classification": {"label": context["classification"]}}

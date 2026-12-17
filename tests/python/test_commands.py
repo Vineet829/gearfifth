@@ -323,8 +323,8 @@ def switching(tmp_path, refusal=None):
 AUTO_LINE = (
     "Auto: runs on this computer without asking, except before what cannot be undone, "
     "changes outside this folder or to protected files, and what reaches other computers. "
-    "A program the rules do not know, such as what make or npm run starts, can change "
-    "anything you can."
+    "It also asks about unrecognized commands. Builds and tests can run project code "
+    "with your permissions."
 )
 SANDBOX_LINE = (
     "Sandbox: runs without asking inside the folder's sandbox, with the network on. This "
@@ -434,7 +434,7 @@ async def test_mcp_and_browser_say_what_makes_them_usable_in_sandbox_mode(tmp_pa
 def test_help_lists_ask_auto_sandbox_and_the_shift_tab_key():
     text = help_text(keys=True, working_hint=False)
     assert "/ask" in text and "/auto" in text and "/sandbox" in text
-    assert "Run on this computer, asking only before destructive actions" in text
+    assert "Run locally, asking about destructive or unknown actions" in text
     assert "Run without asking, inside the OS sandbox" in text
     assert "Shift-Tab" in text and "Switch between Ask and Auto" in text
     # Ask, Auto and Sandbox are permissions: /help lists them under that name.
@@ -517,8 +517,8 @@ def test_help_lists_the_commands_in_their_groups():
 
 
 PLAN_TEXT = (
-    "/plan switches to Plan mode and takes nothing after it; the task plan is drawn in the "
-    "conversation as it changes, and in the app's Plan tab."
+    "/plan switches to Plan mode and takes no arguments. Follow the task plan in the "
+    "conversation or open its checklist in Activity."
 )
 
 
@@ -634,6 +634,36 @@ def status_runner(tmp_path, *, integrations=None, hooks=None, skills=(), sandbox
         None,
     )
     return runner, output
+
+
+async def test_status_preserves_task_usage_outside_the_panel(tmp_path):
+    runner, output = status_runner(tmp_path)
+    runner.session_usage.record(
+        {"model_calls": 2, "usage": {"input_tokens": 1200, "output_tokens": 50}}
+    )
+    await runner.run("/status")
+    assert output.getvalue().splitlines()[-1] == (
+        "Since opening this session · Tasks 1 · Model calls 2 · Tokens in 1,200 · Tokens out 50"
+    )
+    runner.session_usage.record({"model_calls": 1, "usage": {"output_tokens": 8}})
+    await runner.run("/status")
+    assert (
+        output.getvalue()
+        .splitlines()[-1]
+        .endswith("Tasks 2 · Model calls 3 · Tokens in 1,200 · Tokens out 58 (partial counts)")
+    )
+    other, fresh = status_runner(tmp_path)
+    await other.run("/status")
+    assert "Since opening this session" not in fresh.getvalue()
+
+
+async def test_status_shows_available_tools_and_instruction_paths(tmp_path):
+    runner, output = status_runner(tmp_path)
+    runner.agent.tool_specs = lambda: [{"name": "read"}, {"name": "edit"}]
+    runner.agent.instruction_sources = [{"path": str(tmp_path / "AGENTS.md")}]
+    await runner.run("/status")
+    assert "Tools · read, edit" in output.getvalue()
+    assert f"Instructions · {tmp_path / 'AGENTS.md'}" in output.getvalue()
 
 
 async def test_status_names_language_servers_hooks_browser_skills_and_the_context(tmp_path):

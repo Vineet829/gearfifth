@@ -4,8 +4,7 @@ Docs mode answers questions from the documents in one folder and names its
 sources. It cannot change files, run commands or use the network: the runtime
 enforces that, not the model's instructions.
 
-Docs mode is experimental: it has not yet been measured on a set of real
-questions. In ordinary sessions (plan, build, tdd) documents need no mode:
+Docs mode is experimental. In ordinary sessions (plan, build, tdd) documents need no mode:
 `read` opens a PDF, Word, Excel, PowerPoint, OpenDocument, EPUB or email file as
 text, with a line such as `[page 12]` where each place starts, and `grep`
 searches inside them, naming the line and the place of each hit. Their text is
@@ -63,26 +62,18 @@ folder quietly and says in one line what changed, for example
 
 ## The index
 
-- It is kept in `~/.gearfifth/docs/<SHA-256 of the folder path>/index.sqlite`,
-  never in the folder. Its folder can be read only by you (0700), and the index
-  file too (0600). SQLite runs with the DELETE journal, so no `-wal` or `-shm`
-  files appear.
-- It holds the text of the folder's documents, split into passages of at most
-  1,200 bytes that never cross a heading, page, slide or sheet, for keyword
-  search; and, when you accepted search by meaning, one vector for each
-  passage. Making it reads every document on this computer; the only text that
-  leaves the reader is what you agree to below.
-- Hidden folders and files, links, what `.gitignore` or `.ignore` excludes, and
-  protected names such as `.env*`, keys and credentials are skipped, as Gear
-  Fifth's own search skips them.
-- Before each question, files that changed since the last check are read
-  again; a file that did not change is not read.
-- `/docs status` shows the folder, how many documents and passages it holds,
-  when it was checked, where the index is, what was left out and why, how it is
-  searched, and what embedding has cost so far.
-- `/docs refresh` reads changed files now. `/docs forget` deletes the index
-  after one question (`y` deletes, `n` keeps); your documents stay as they are.
-  A damaged index is made again from the documents, after a line that says so.
+Gear Fifth keeps a private, searchable copy of document text under
+`~/.gearfifth/docs/` on this computer. It can also contain search data
+from the local embedding model if you enable search by meaning. Treat the
+index as sensitive. Hidden and protected files, links and files excluded
+by `.gitignore` or `.ignore` are skipped.
+
+- `/docs status` shows the index location, coverage, skipped files and
+  search mode. It also shows reported embedding usage.
+- `/docs refresh` checks for changes now. Gear Fifth also checks before
+  each question.
+- `/docs forget` asks for confirmation before deleting the index. It
+  leaves the original documents in place.
 
 ## What is read
 
@@ -111,71 +102,28 @@ Not read, listed with a reason: PDF without the `pdf` extra, `.doc`, `.xls`,
 
 ## Search
 
-**Keywords**, with no model: words are compared without case or accents and by
-English stem (warranty, warranties); quoted text is a phrase; common words
-(the, what, does, and short lists for French, German, Spanish, Italian,
-Portuguese and Dutch) are ignored unless a question has nothing else. Results
-are ranked by BM25 (SQLite FTS5), with the file name, title and headings
-counting twice the passage text. Chinese, Japanese and Korean are searched by
-pairs of characters.
-
-If an unquoted Arabic word finds nothing, keyword search also checks spellings
-with or without short vowel marks. It returns a passage only when one passage
-contains one compatible written form. If several passages or spellings match,
-or the shortlist has more than 96 passages, the search stays empty. Existing
-hits keep their order. The passage and its citation keep the original spelling.
+Keyword search works locally without an embedding model. Put an exact
+phrase in quotes. If a search misses a passage, try the spelling or terms
+used in the document. Always check the cited source.
 
 ### Search by meaning
 
-Keywords miss a question in other words than the document's ("cost" against a
-`price_eur` column). Search by meaning finds those, with an embedding model on
-a model server of yours on this computer.
+Enable this option to find passages that use different words for the same
+idea. For example, a question about cost may match a column named `price_eur`.
 
-**Which server is asked.** Only servers your configuration names (the
-session's server and those under `[providers]`), only of the kinds below, and
-only at a loopback address (`127.0.0.1`, `::1`, `localhost`). A hosted service
-or a server of another kind is never asked. Gear Fifth never starts a server
-and never downloads a model.
+Gear Fifth offers compatible embedding models on configured local Ollama,
+LM Studio, llama.cpp, vLLM and SGLang servers. It checks loopback addresses
+only. It does not start a server or download a model. Loading an embedding
+model in LM Studio can unload your chat model.
 
-| Server | How an embedding model is found | Vectors from |
-| --- | --- | --- |
-| Ollama | `GET /api/tags`, then `POST /api/show`: `capabilities` holds `embedding`. A model with `remote_host` (one that runs on another host) is never offered. | `POST /api/embed` with `truncate: false`; `prompt_eval_count` counts the input tokens |
-| LM Studio | `GET /api/v1/models`: a row whose `type` is `embedding`; a loaded one first. The offer says when LM Studio would load it, which may unload your chat model. | `POST /v1/embeddings` |
-| llama.cpp server | `GET /v1/models`: a model whose name is a known embedding model (the server does not say which models embed) | `POST /v1/embeddings` |
-| vLLM, SGLang | the same, usually on a server of its own that you add under `[providers]` | `POST /v1/embeddings` |
+The prompt names the model that will receive your document passages.
+Press Enter to agree or `k` to use keywords only. Gear Fifth remembers the
+choice for this folder. Use `/docs meaning` to change it. Choosing `k` there
+removes saved embeddings.
 
-Known models get the prefixes their model cards ask for (EmbeddingGemma,
-Qwen3-Embedding, bge-m3, nomic-embed-text, mxbai-embed-large,
-snowflake-arctic-embed, E5, Granite, GTE, all-MiniLM); others get none.
-
-**Asked once.** The model is named in the first-time question (Enter yes · k
-keywords only), or, for a folder that already has an index, once in a question
-of its own (`Send each passage once to it, to search by meaning?  Enter yes · k
-keywords only`). The answer is kept with the folder's index; `/docs meaning`
-asks again, and `k` there deletes the vectors. Keyword search works either way.
-
-**Made in the background.** Passages are sent 32 at a time while you can
-already ask; the activity line shows how far it is
-(`Search by meaning: 32 of 96 passages (this computer)`), and one line says when
-it is ready. The work waits while a question is answered, so it does not
-compete with the answer for the server. Every finished batch is kept: a session
-that ends, a crash or a full machine loses at most the batch in flight, and the
-next session goes on from there. Only passages without a vector are sent, so an
-edited file costs its changed passages and a renamed file costs nothing. A
-passage the model says is too long is sent alone and cut in half, at most
-twice, and otherwise left to keyword search.
-
-**Stored** in the same index file, for each passage text: the sign of each of
-the vector's numbers as one bit, and each number times 127 as one byte (about
-1,200 bytes per passage at 768 numbers, with SQLite's own overhead). A question
-is compared first by the bits (Hamming distance, 200 candidates), then by the
-full numbers (the best 50). No library is needed: Python's integers and
-`math.sumprod` do the work.
-
-**Merged.** Each question takes the best 50 by keywords and the best 50 by
-meaning and merges them by reciprocal rank fusion: each list adds
-1 / (60 + rank) to a passage's score. A short follow-up ("and the second one?")
-is embedded together with the question before it.
+You can ask questions while the index updates. The activity line shows
+progress and the next session can resume interrupted work. Some passages
+may only be available through keyword search.
 
 **When the server fails.** A server that is down, slow (15 s for a question,
 120 s for a batch), refuses, answers in another shape, or sends vectors of
@@ -193,22 +141,12 @@ it and shown by `/details` (`Embedding requests: 1 to embeddinggemma on Ollama
 (this computer). Input tokens: 7.`). A server that reports no token count leaves
 the count unknown, never zero.
 
-Reranking (a second model that orders the merged passages) is not used in this
-version.
-
 ## Asking
 
-Each question goes to the model with the best passages for it in front of it,
-marked as your documents' text, which the model is told to read as data and
-never as instructions. How much is sent follows the model's window: a quarter
-of it, between 3 KB and 24 KB, and 6 KB when the window is not known; at most
-three passages come from one file, and a small document that matches is sent
-whole. A model that can call tools may search again with the `docs` tool; a
-model that can only chat answers from the passages it was given.
-
-There is no hidden model call: the only requests are your question to your
-chat model, any `docs` searches the model makes (shown as tool calls), and the
-embedding requests above.
+Your chat model receives your question and matching text from your documents.
+This can include a whole short document. A model with tool support may request
+more passages. These searches appear as tool calls. If you use a remote chat
+model, review [what it receives](#a-model-server-elsewhere) before asking.
 
 ## Sources
 
@@ -275,14 +213,12 @@ in docs mode resumes in the mode it came from; `/docs` turns docs mode on again.
 20,000 documents and 200,000 files and folders looked at per folder; 20 MB per
 file (100 MB per PDF); 16 MB of text per file; 64 MB per ZIP member and 256 MB
 per Office or EPUB file; 60 s per file; 1 GB of memory for the reader; an index of at most 2 GB.
-They are constants in `src/gearfifth/docstore/kinds.py`; user configuration of
-them is not wired yet.
+These limits are fixed.
 
 ## Limits of this version
 
 - PDF files are read only with the optional `pdf` extra (in a checkout:
   `uv sync --extra pdf`); without it they are listed as left out with the
   command that adds it.
-- Reranking is not used in this version.
 - The background embedding stops only with the session, `/docs meaning` (`k`)
   or `/docs forget`; Esc stops the running question, not it.

@@ -65,6 +65,11 @@ class CommandContext:
     def active_cancel(self):
         return self.server.cancel_event
 
+    def request_stop(self):
+        """PanelControls has already checked the current task and session."""
+        if self.active_cancel is not None:
+            self.active_cancel.set()
+
     @active_cancel.setter
     def active_cancel(self, value):
         if value is not None and self.server.cancel_event and self.server.cancel_event.is_set():

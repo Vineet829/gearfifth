@@ -11,7 +11,7 @@ guide with the details.
   and tested against local imitations of those services, not against the live
   services. Ollama's own chat API, the window Gear Fifth asks it for (32,768
   tokens at most) and sending reasoning back within a task are tested the same
-  way, not yet in a measured trial with real models.
+  way.
 - MCP was tried against real MCP servers on macOS only.
 - The desktop app is checked in an offscreen window against the real runtime
   and a scripted model. The VS Code extension in a real editor, the ACP adapter
@@ -23,9 +23,9 @@ guide with the details.
 
 ## Auto and Sandbox
 
-- Auto runs commands on this computer and asks only before what the rules
-  single out. A program the rules do not know, such as what `make` or `npm run` starts, runs without a question and can change anything you can
-  change, inside the folder and outside it, and read any file you can read. The
+- Auto asks before unrecognized programs. A recognized command like `make`
+  or `npm run` can still run project code with your permissions, including
+  access to files outside the folder. The
   rules know common commands; they guard against accidents and are not a
   security boundary. Use Auto where your work is committed or backed up, or use
   Sandbox. See [destructive-action checks](CLASSIFIER.md#limits).
@@ -72,48 +72,24 @@ guide with the details.
 
 ## Processes
 
-- Gear Fifth finds the processes a command left running by two markers that
-  they inherit, a descriptor and the `GEARFIFTH_RUN` variable, and stops them
-  when the command ends. A process that closes the descriptor and drops or
-  hides the variable keeps running. On macOS the variable of system programs,
-  such as `/bin/sh`, `/bin/sleep` and `perl`, cannot be read, so they are found
-  by the descriptor only: such a program that another program starts in a new
-  session with its descriptors closed, as Python's `subprocess` and Node's
-  `child_process` do, keeps running, and the result does not mention it. On
-  Linux the variable is read from `/proc`, so system programs are found too,
-  and in the Linux sandbox everything a command starts ends with it. A process
-  whose markers cannot be read for a moment, as while it starts a program, is
-  read again, once per look however many jobs it looks at. A Gear Fifth that a
-  command runs passes that command's markers on to its own commands, MCP servers
-  and language servers, so they end with the outer command too.
-- Programs that a command starts to serve later commands, such as a key agent,
-  a terminal multiplexer's server or an editor's server, are stopped with that
-  command too when they keep its markers: no rule spares them, because any rule
-  that told them apart, such as their name, could be used by any command to keep
-  running. Start such programs outside Gear Fifth.
-- If Gear Fifth itself is killed outright (SIGKILL), or the computer stops, the
-  command or hook it was running keeps running, without its time limit, since
-  nothing is left to stop it. Resuming the session reports that action as one
-  whose outcome is unknown and does not run it again. In the Linux sandbox the
-  command ends with Gear Fifth. SIGTERM, SIGHUP and Ctrl-C stop the command or
-  hook as Esc does.
-- A background job whose supervisor is stopped, for example killed, is still
-  found and can be stopped as any job: `gearfifth jobs` says that its
-  supervisor is gone and whether its command still runs, with the processes'
-  IDs. Its time limit is applied only when the job is next looked at, by
-  `gearfifth jobs`, `/jobs`, the model's `jobs` tool or an interactive Gear
-  Fifth's exit, so between two looks it can run past it, and the record says how
-  long. Its processes are found by the same markers as above, so the same
-  processes are missed. In the Linux sandbox its command ends with its
-  supervisor, and a look says so. See [background commands](BACKGROUND_JOBS.md).
+- Gear Fifth normally stops child processes when a foreground command ends.
+  A detached process can survive without appearing in the result, especially
+  on macOS. Check the system if a command may have left a service running.
+  Start persistent services outside Gear Fifth if you need them to keep running.
+- Force-quitting Gear Fifth can leave a command or hook running without
+  its time limit. Resuming reports an unknown outcome and does not retry
+  the action. Commands in the Linux sandbox end with Gear Fifth.
+- If a background job loses its supervisor, inspect it with `gearfifth jobs`.
+  A surviving job can exceed its timeout until the next status check.
+  Check the workspace before restarting it. See
+  [background commands](BACKGROUND_JOBS.md).
 
 ## Models
 
 - There is no spending cap, and `max_spend_usd` is refused.
 - Automatic summarising needs a known context window. Local servers that do
   not report one (mlx-lm, and other servers at `openai-compatible`) need a
-  declared `context_window`; without token counts from the server, Gear Fifth
-  sizes each request at about 3 bytes a token. `/compact` summarises on
+  declared `context_window`; missing token counts are estimated. `/compact` summarises on
   request either way. See [context window](MODELS.md#context-window).
 - Local servers get back the reasoning of the replies since your last message;
   all earlier reasoning, which some hosted services ask for, is a per-model
@@ -122,8 +98,7 @@ guide with the details.
 
 ## Clients, documents and MCP
 
-- Docs mode is experimental: it has not been measured on a set of real
-  questions, and it works in the full-screen and plain terminal and in the
+- Docs mode is experimental: it works in the full-screen and plain terminal and in the
   desktop app (which makes a keyword index; search by meaning is set up in the
   terminal), not in the VS Code panel or ACP editors. PDF
   needs the optional

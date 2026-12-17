@@ -157,12 +157,13 @@ def test_steps_follow_the_selected_sibling_and_return_to_it_without_live_control
     controls.checkpoint_steps = get_steps
     press(panel, "down")
     assert panel.view.chosen == "checkpoint:keys"
+    assert "v Checkpoint activity" in display(panel)
     if mouse:
         click_action(panel, "graph-steps")
     else:
         press(panel, "v")
     shown = display(panel)
-    assert requests == ["keys"] and "Checkpoint steps" in shown and "Wire shortcuts" in shown
+    assert requests == ["keys"] and "Checkpoint activity" in shown and "Wire shortcuts" in shown
     assert "Read menu.py" in shown and "Format menu" in shown
     press(panel, "down", "enter")
     shown = display(panel)

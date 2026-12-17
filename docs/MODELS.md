@@ -405,7 +405,7 @@ the command line, where it would stay in your shell history; without a terminal
 it stops with one line that says to run it in a terminal or to set the
 service's key variable instead. In a session in the full-screen terminal,
 `/connect` does the same; see
-[connecting a service](FRONTENDS.md#connecting-a-service).
+[connecting a service](#connecting-a-service).
 
 ### Saving a key
 
@@ -629,41 +629,12 @@ current server.
 
 ## Edits that allow small differences
 
-Smaller models often copy the text they want to replace with a space too many
-at a line end, with LF line ends for a file that has CRLF, or with straight
-quotes for typographic ones. The edit tool first looks for the old text
-exactly. Only when it occurs nowhere does it compare once more, with these
-differences set aside in the file and in the old text:
+Gear Fifth can apply an edit when a model copies text with small differences
+in trailing spaces, line endings or quotation marks. An ambiguous edit can
+be refused. Ask the agent to read the file again and use more surrounding
+text. Check the proposed diff before approving.
 
-- whitespace at the end of a line; whitespace at the very end of the old text
-  counts only where the place found ends at a line end of the file;
-- the carriage return of a CRLF line end;
-- the typographic quotes ‘ ’ ‚ ‛ and “ ” „ ‟, read as `'` and `"`.
-
-Indentation, spaces inside a line and every other character must still agree,
-and so must the line breaks. The edit is made only when exactly one place
-matches. With two or more, or with none, it is refused and the file stays as it
-is, as when an exact match fails. A file with a NUL character is matched
-exactly only.
-
-The place found is the file's own text. Lines that the model's new text keeps
-as its old text had them stay byte for byte as they are in the file; lines it
-adds or changes get the file's line ends where the file uses one kind. The
-approval shows the change as a diff against the file, so what you approve is
-what is written.
-
-When the old text occurs more than once exactly, the edit reports the first
-four matching positions (or fewer) and says if more exist. Lines and columns
-start at one, and columns count Unicode characters. The model can read around
-those positions and retry with enough surrounding text to identify one match.
-An edit can also set `at_line` to the one-based line number shown by `read`.
-The exact old text must start once on that line and may span later lines. If the
-file changes after the read, the model must read it again before editing.
-
-When no place matches, the model is told which lines of the file are most like
-its old text, with their numbers, so that it can correct its next edit.
-
-To match exactly only, as before, with the short "old did not match" reply:
+To require an exact match, add this setting to your configuration.
 
 ```toml
 [tolerant_edits]
@@ -678,19 +649,10 @@ one when a server needs it.
 
 ### Context window
 
-Before the first task with a model, Gear Fifth asks a local server for the
-window it runs that model with, where the server reports it:
+Use `/status` to check the model's context window. Some local servers
+report it only after a model has loaded. If the size stays unknown, set
+`context_window` for that model.
 
-| Server | Where the window comes from |
-| --- | --- |
-| Ollama, its own API | Gear Fifth sets it; Ollama's `/api/ps` reports it after the first reply |
-| Ollama, OpenAI-compatible API | `context_length` at `/api/ps`, once the model is loaded |
-| llama.cpp | `n_ctx` at `/props`; in router mode at `/props?model=MODEL`, once the model is loaded |
-| LM Studio | the loaded model's context length at `/api/v1/models`, once it is loaded |
-| vLLM, SGLang | `max_model_len` at `/v1/models` |
-
-A window that is known only once the model is loaded is read again after the
-first reply. mlx-lm and other servers do not report one, so it stays unknown.
 When the window is smaller than 16,000 tokens, Gear Fifth says so once, in one
 line that names the fix for that server: `-c 32768` for llama.cpp,
 `--max-model-len 32768` for vLLM, `--context-length 32768` for SGLang, loading
@@ -698,32 +660,17 @@ the model again with a context length of 32768 in LM Studio, or
 `OLLAMA_CONTEXT_LENGTH=32768` for Ollama. Nothing is refused. `/status` shows
 the window and where it comes from.
 
-With a known window, Gear Fifth summarizes the conversation when the next
-request would not fit with room for the reply: at the start of a task, and
-also between the tool rounds of one task, before a server could drop or refuse
-part of it. The room for the reply is the model's `max_output_tokens`, or else
-a quarter of the window up to 8,192 tokens. The summary is the one
-[compaction](USAGE_ACCOUNTING.md) always writes, and the model is told nothing
-new: your requests are kept word for word and the model's summary of the work
-replaces the rest. Within a task, the first summary keeps the task's tool
-rounds as they are and covers earlier tasks; when that is not enough, a second
-one covers the task's rounds too. At most two run before the model replies
-again, and after one fails the task goes on without more. Each summary within a
-task shows one quiet line where it happened, in the terminal, the desktop app,
-the VS Code panel and ACP editors: `Summarized the
-conversation so far to fit the model's context window; the task goes on.` To
-summarize only at the start of a task, as before:
+Gear Fifth can summarize a long conversation before a new task or during
+a task. The client shows a notice when this happens. With an unknown window,
+the server may report a size error first. Estimates can differ from the
+provider's reported usage. See [context and compaction](USAGE_ACCOUNTING.md#context-and-compaction).
+
+To allow automatic summaries only at the start of a task, use this setting.
 
 ```toml
 [limits]
 compact_within_task = false
 ```
-
-Gear Fifth sizes the next request from the token counts the server sends with
-each reply (`stream_usage`, on by default), plus about one token for every 3
-bytes added since. Without counts, the whole request is sized that way. Without
-a known window, Gear Fifth summarizes only after the server says the
-conversation is too long.
 
 To use a window Gear Fifth cannot read, declare it once per model; a declared
 window is used as it is, and the server is not asked:
@@ -840,74 +787,21 @@ Responses API only, not against OpenAI's service.
 
 ### Tool calls written as text
 
-Some servers pass a model's tool call on as reply text, in the format the model
-was trained on, instead of as a tool call; Ollama, llama.cpp, LM Studio and
-vLLM can each do this when their parser for the model is missing or fails.
-Gear Fifth then reads the call from the text itself, for these formats:
+Some local servers return a tool request as ordinary reply text. Gear Fifth
+can recognize common formats used by Hermes, Qwen, Mistral and gpt-oss, as
+well as some JSON requests. Recovered calls are subject to the same mode,
+permissions and isolation as other tool calls.
 
-| Format | Models | Written as |
-| --- | --- | --- |
-| Hermes | Hermes, Qwen 2.5 and Qwen 3 | `<tool_call>{"name": ..., "arguments": {...}}</tool_call>` |
-| Qwen XML | Qwen3-Coder, Qwen 3.5 and later | `<tool_call><function=NAME><parameter=KEY>value</parameter></function></tool_call>` |
-| Mistral | Mistral, Devstral | `[TOOL_CALLS]NAME[ARGS]{...}`, or `[TOOL_CALLS][{"name": ..., "arguments": {...}}]` |
-| Harmony | gpt-oss | `<\|channel\|>commentary to=functions.NAME <\|constrain\|>json<\|message\|>{...}<\|call\|>` |
-| JSON | small models, such as Qwen 2.5 on Ollama | the whole reply is `{"name": ..., "arguments": {...}}`, or a list of them, or one code block holding only that |
+If the task reports that nothing ran, check the server's tool support or
+try another model. See [troubleshooting](#when-something-goes-wrong).
 
-The JSON form also takes `"parameters"` for the arguments, the arguments as a
-JSON string, and the `{"type": "function", "function": {...}}` wrapper. It is
-read only when the reply holds nothing else, every name is an offered tool and
-the arguments fit that tool's parameters; a JSON example in an answer stays
-text. Such a reply says nothing but which offered tool to call with what, as a
-tool call does, and it gets the same checks and approvals.
-
-A reply read as a call is shown as its tool line and question, as a call the
-server sent is, not as the text the model wrote. While a reply streams, text
-that may still become a call (a reply that opens with the start of a call
-object, or a call marker outside a code block) waits until the reply ends or it
-can no longer be one; other text, also text that starts with a brace, is shown
-as it comes.
-
-A call read this way is the same as one the server sent: its arguments are
-checked, Plan mode, denied tools and the sandbox apply, Gear Fifth asks
-before a change or a command as usual, and the session keeps it as a tool call
-(with the format, as `recovered_from`). Nothing is added to what the model is
-told, so reading costs no tokens. Gear Fifth reads only what is clearly a call:
-
-- the calls end the reply, with nothing after them and no other call markup
-  before them: text after a call is talk about it, so it stays text;
-- each call is complete, names a tool that was offered for this request, and
-  has arguments that read as written, without repairs;
-- a call inside a code block, or after a backtick, is an example, and a call
-  copied from a file, a command's output or your message is a quote; both stay
-  text;
-- a reply that already holds a tool call, or that was cut off at the output
-  limit, is not read for more.
-
-In a reply without text, the call may also stand at the end of the model's
-reasoning, where some servers leave it.
-
-When a reply is shaped as a call that cannot be read (it names a tool that was
-not offered, its arguments do not fit, or text comes before or after it), Gear
-Fifth tells the model what was wrong and how to call a tool, and the model tries
-again, at most twice per task. You see
-`Gear Fifth could not read the model's tool call; it told the model what was
-wrong and asked again.` for each try. If it still cannot be read, the task ends
-with "nothing was run", as described under
-[When something goes wrong](#when-something-goes-wrong).
-
-A model on a local server (the `ollama`, `llamacpp`, `lmstudio`, `vllm`,
-`sglang` and `mlx` presets) is also told, in one sentence of the system prompt,
-to answer a message that needs no tool, such as a greeting, in plain text.
-
-To turn this off, so that a call written as text is never run, add to your
-user file `~/.gearfifth/config.toml`:
+To prevent calls written as text from running, add this to
+`~/.gearfifth/config.toml`. A project cannot change this setting.
 
 ```toml
 [text_tool_calls]
 enabled = false
 ```
-
-A project's configuration cannot change this setting.
 
 ### What Gear Fifth reads, and when
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import fcntl
 import hashlib
+import json
 import os
 import stat
 import subprocess
@@ -15,7 +16,9 @@ from .execution.storage import create_private_directories
 from .protocol import GearFifthError
 from .providers.common import redact_records
 from .session import (
+    MAX_LOG_BYTES,
     CheckpointBoundary,
+    _open_regular,
     new_session_id,
     read_start,
     valid_checkpoint_label,
@@ -23,6 +26,19 @@ from .session import (
 )
 
 TIMELINE_ERRORS = (GearFifthError, OSError, ValueError, subprocess.SubprocessError)
+
+
+# Only group these events when the saved trees match. Manual saves and turn
+# boundaries remain available even if their files and titles are identical.
+_GROUPABLE = {
+    "tool_finished",
+    "tool_call_rejected",
+    "plan_updated",
+    "hook_finished",
+    "session_resumed",
+    "session_forked",
+    "task_held",
+}
 
 
 def _private(path: Path):
@@ -61,6 +77,7 @@ class TimelineIndex:
         self.database = self.root / "index.sqlite3"
         self._initialized = False
         self._graph_nodes = (None, [])
+        self._legacy_kinds = {}
 
     @contextmanager
     def connect(self):
@@ -103,6 +120,11 @@ class TimelineIndex:
                     );
                     CREATE INDEX IF NOT EXISTS checkpoints_family ON checkpoints(family);
                     CREATE INDEX IF NOT EXISTS checkpoints_parent ON checkpoints(parent);
+                    CREATE TABLE IF NOT EXISTS checkpoint_events (
+                        id TEXT PRIMARY KEY, kind TEXT NOT NULL
+                    );
+                    CREATE TRIGGER IF NOT EXISTS delete_checkpoint_event AFTER DELETE ON checkpoints
+                    BEGIN DELETE FROM checkpoint_events WHERE id=OLD.id; END;
                 """)
                 self._initialized = True
             yield db
@@ -274,6 +296,10 @@ class TimelineIndex:
                     event["ts_ms"],
                 ),
             )
+            db.execute(
+                "INSERT INTO checkpoint_events VALUES(?,?)",
+                (key, event.get("kind", {}).get("type", "")),
+            )
             updated = db.execute(
                 "UPDATE branches SET head=? WHERE session=? AND head IS ?",
                 (key, branch["session"], branch["head"]),
@@ -281,6 +307,54 @@ class TimelineIndex:
             if updated.rowcount != 1:
                 raise _error("The timeline moved before the checkpoint could be saved")
         return key, tree
+
+    def _legacy_events(self, session, points):
+        # Only local entries can create this branch's checkpoints. A compact fork
+        # may inherit a large journal, so avoid materializing it for the graph.
+        path = self.sessions / f"{validate_session_id(session)}.jsonl"
+        pending = {n["seq"]: n["id"] for n in points}
+        with os.fdopen(_open_regular(path, os.O_RDONLY), "rb") as stream:
+            end = min(os.fstat(stream.fileno()).st_size, MAX_LOG_BYTES)
+            while pending and stream.tell() < end:
+                line = stream.readline(end - stream.tell())
+                if not line.endswith(b"\n"):
+                    break
+                event = json.loads(line)
+                if not isinstance(event, dict) or event.get("session") != session:
+                    continue
+                seq, kind = event.get("seq"), event.get("kind")
+                if type(seq) is int and seq in pending and isinstance(kind, dict):
+                    if isinstance(kind.get("type"), str):
+                        self._legacy_kinds[pending.pop(seq)] = kind["type"]
+
+    def _annotate_history(self, nodes, branches):
+        """Keep original links for forks and step lookups. Only the display skips quiet steps."""
+        anchors = {row[key] for row in branches for key in ("base", "head")}
+        # Before event types were indexed, even a manual save could have the same
+        # label as a read. Consult the journal once and keep unknown points visible.
+        missing = {}
+        for n in nodes:
+            if n["unchanged"] and n["kind"] is None and n["id"] not in self._legacy_kinds:
+                missing.setdefault(n["session"], []).append(n)
+        for session, points in missing.items():
+            try:
+                self._legacy_events(session, points)
+            except (*TIMELINE_ERRORS, RecursionError):
+                continue
+
+        # Insertion order is parent first, including across forks. Resolve chains
+        # in one pass even when many consecutive commands leave the files alone.
+        visible = {}
+        for n in reversed(nodes):
+            parent = visible.get(n["parent"], n["parent"])
+            kind = n.pop("kind") or self._legacy_kinds.get(n["id"])
+            if n.pop("unchanged") and n["id"] not in anchors and kind in _GROUPABLE:
+                n["activity_only"] = True
+                visible[n["id"]] = parent
+            else:
+                visible[n["id"]] = n["id"]
+            if parent != n["parent"]:
+                n["summary_parent"] = parent
 
     def graph(self, session):
         from .runtime_settings import session_open_elsewhere
@@ -303,10 +377,15 @@ class TimelineIndex:
             previous, nodes = self._graph_nodes
             if signature != previous:
                 rows = db.execute(
-                    "SELECT id,parent,session,seq,label,ts_ms FROM checkpoints WHERE family=? ORDER BY rowid DESC",
+                    """SELECT c.id,c.parent,c.session,c.seq,c.label,c.ts_ms,
+                           c.tree=p.tree AS unchanged,e.kind
+                    FROM checkpoints c LEFT JOIN checkpoints p ON p.id=c.parent
+                    LEFT JOIN checkpoint_events e ON e.id=c.id
+                    WHERE c.family=? ORDER BY c.rowid DESC""",
                     (branch["family"],),
                 )
                 nodes = [dict(row) for row in rows]
+                self._annotate_history(nodes, branches)
                 self._graph_nodes = (signature, nodes)
         heads, updates = [], []
         for row in branches:
@@ -368,7 +447,7 @@ class TimelineIndex:
                 return row[0]
         raise _error("This checkpoint's session history is unavailable")
 
-    def checkpoint_steps(self, active_session, node):
+    def checkpoint_steps(self, active_session, node, *, grouped=False):
         from .session import load
         from .timeline_steps import completed_steps
 
@@ -386,9 +465,15 @@ class TimelineIndex:
                 raise _error("Choose a checkpoint from this timeline graph")
             source = self._history_source(db, point)
         events = load(self.sessions / f"{source}.jsonl")["events"]
-        if not 0 <= point["previous_seq"] < point["seq"] <= len(events):
+        lower = point["previous_seq"]
+        if grouped:
+            nodes = {n["id"]: n for n in self.graph(active_session)["nodes"]}
+            parent = nodes.get(node, {}).get("summary_parent")
+            if parent in nodes:
+                lower = nodes[parent]["seq"]
+        if not 0 <= lower < point["seq"] <= len(events):
             raise _error("The session history for this checkpoint is incomplete")
-        return {"node": node, "steps": completed_steps(events, point["previous_seq"], point["seq"])}
+        return {"node": node, "steps": completed_steps(events, lower, point["seq"])}
 
     def timeline_changes(self, active_session, before, after, path=None):
         """Compare two saved file trees in the caller's timeline family."""
@@ -579,7 +664,17 @@ class TimelineRecorder:
 
         self.session = session
         self.workspace = Path(workspace)
-        self.broad_scope = broad_workspace(self.workspace, Path(home or Path.home()).resolve())
+        home = Path(home or Path.home()).resolve()
+        self.broad_scope = broad_workspace(self.workspace, home)
+        # Desktop is a valid launch folder, but a previous visit to Timelines
+        # must not make every new chat snapshot all the projects on it.
+        desktop = home / "Desktop"
+        try:
+            on_desktop = self.workspace.samefile(desktop)
+        except OSError:
+            on_desktop = self.workspace == desktop
+        if on_desktop:
+            self.broad_scope = "your Desktop folder"
         self.whole_workspace = False
         self.index = TimelineIndex(session.directory)
         self.branch = self.index.branch(session.id)

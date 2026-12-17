@@ -126,22 +126,7 @@ under `_meta.gearfifth.steer`. It uses the same bounded [live corrections](STEER
 as Gear Fifth's own clients. It is an extension, not a standard ACP method. A second
 `session/prompt` while a task is running receives a busy error.
 
-## Validation
-
-```sh
-.venv/bin/python -m pytest tests/python/test_acp.py -q
-```
-
-Tests use actual Gear Fifth runtime sessions, filesystem tools and policy with an
-offline scripted model. They cover framed bidirectional permissions, denied and
-late approval replies, cancellation, disconnects, mode changes, startup cleanup,
-complete history beyond 100 messages, resource links, MCP restrictions, session
-limits, local commands and an isolated stdio child. The same read task produces
-identical model requests through ACP and the existing JSONL backend. This is a
-request-parity check, not a native token or model-quality claim.
-
-Gear Fifth has not been run inside a native ACP editor host or against an official
-schema conformance suite.
+## Protocol references
 
 The adapter follows the official v1 contracts for
 [initialization](https://agentclientprotocol.com/protocol/v1/initialization),

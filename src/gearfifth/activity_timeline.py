@@ -10,7 +10,57 @@ from operator import attrgetter
 from urllib.parse import quote, urlsplit
 
 from .command_lines import public_name
+from .runner_reports import valid_counts
 from .step_words import step_sentence, step_subject
+
+_PERMISSION_NOTES = {
+    "auto": "Permission · Auto",
+    "sandbox": "Permission · Sandbox",
+    "session": "Permission · Reused session approval",
+    "approved_once": "Permission · Approved once",
+    "approved_session": "Permission · Approved for this session",
+    "trusted_tools": "Permission · Trusted MCP tools",
+    "command_rules.allow": "Allowed by command rule",
+    "command_rules.ask": "Approved once as required by command rule",
+}
+
+
+def _start_details(event: dict) -> tuple[str, ...]:
+    directory = _word(event.get("working_directory"))
+    details = ()
+    if (
+        event.get("tool") in ("shell", "background", "tdd_change_check")
+        and 0 < len(directory) <= 1024
+        and directory.isprintable()
+        and not any(part in ("", ".", "..") for part in directory.split("/"))
+    ):
+        details = (f"Directory · {directory}",)
+    permission = _PERMISSION_NOTES.get(_word(event.get("permission_source")))
+    return (*details, permission) if permission else details
+
+
+def _test_details(record: dict, code) -> tuple[str, ...]:
+    counts = record.get("test_counts")
+    if (
+        record.get("truncated")
+        or _error_code(record.get("error")) in ("timeout", "cancelled")
+        or not valid_counts(counts, code)
+    ):
+        return ()
+    return tuple(f"{name.title()} · {counts[name]}" for name in ("passed", "failed", "skipped"))
+
+
+def _rejection_detail(error, code):
+    # Show only known policy outcomes. Raw error text can contain private arguments.
+    if code == "policy_denied":
+        message = _word(_dict(error).get("message"))
+        if message == "Blocked by command_rules.deny":
+            return ("Blocked by command rule",)
+        if message.startswith("command_rules.ask requires approval"):
+            return ("Command rule required approval, but prompts were disabled",)
+        if message == "Approval required but --deny-unapproved is active":
+            return ("Blocked by --deny-unapproved",)
+    return (code,) if code else ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,6 +273,12 @@ class _Tool:
             subject = step_subject(name, args, path) if name else ""
         return cls(name, kind, subject)
 
+    def result_label(self, *, confirmed: bool) -> str:
+        # A failed or interrupted write establishes neither a change nor its absence.
+        if not confirmed and self.name in {"edit", "write"}:
+            return self.name.capitalize() + (f" {self.subject}" if self.subject else "")
+        return self.label("finished")
+
     def label(self, phase: str) -> str:
         if self.name in {"shell", "background"}:
             kind = "Background launch" if self.name == "background" else "Command"
@@ -313,6 +369,11 @@ class TaskTimeline:
         self.unclocked: set[int] = set()  # envelope-based boundaries lacking a usable clock
         self.rows: dict[str, TimelineStep] = {}
         self.tool_calls = 0
+        # Only the Steps view needs prompt previews. Keep the underlying
+        # timeline's public event labels free of message contents.
+        self._prompt_titles: dict[str, str] = {}
+        self._prompt_text: dict[str, str] = {}
+        self._followups: tuple[tuple[int, str], ...] = ()
         self._cached: tuple[TimelineStep, ...] | None = ()
         self._tools: dict[str, _Tool] = {}  # only queued/running calls
         self._call_rows: dict[str, str] = {}  # most recent use of each provider's call ID
@@ -336,7 +397,22 @@ class TaskTimeline:
             # Event timestamps may coincide. Dict insertion order preserves journal order
             # among them, including when a queued tool takes its position at execution.
             self._cached = tuple(sorted(self.rows.values(), key=attrgetter("at_ms")))
+            if self._prompt_titles:
+                self._followups = tuple(
+                    (index, self._prompt_titles[row.key])
+                    for index, row in enumerate(self._cached)
+                    if row.key in self._prompt_titles
+                )
         return self._cached
+
+    def prompt_text(self, key: str) -> str | None:
+        """Only a user instruction from this timeline is available to the reader."""
+        return self._prompt_text.get(key)
+
+    def followups(self) -> tuple[tuple[int, str], ...]:
+        """Row offsets in the same snapshot, including equal-time instructions in journal order."""
+        self.snapshot()
+        return self._followups
 
     def _put(
         self,
@@ -485,6 +561,9 @@ class TaskTimeline:
         key = f"event:{seq}"
         self.models.before(name)
         if name == "user_message":
+            from .providers.common import redact_records
+
+            self._prompt_text[self.prefix + key] = redact_records(_word(event.get("text")))
             self._put(key, at, seq, "you", "Task started")
         elif name in self.models.events:
             proposed = self.models.observe(name, event, at, seq)
@@ -620,6 +699,20 @@ class TaskTimeline:
                 detail=_usage_detail(event.get("usage"), coverage=True),
             )
         elif name in _ACTIONS:
+            if (
+                name == "user_steering"
+                and event.get("by") == "user"
+                and "team" not in event
+                and event.get("task") == self.task_seq
+                and _source(seq)
+            ):
+                from .providers.common import redact_records
+
+                message = redact_records(_word(event.get("text")))
+                title = next((line.strip() for line in message.splitlines() if line.strip()), "")
+                if title:
+                    self._prompt_titles[self.prefix + key] = title[:120]
+                    self._prompt_text[self.prefix + key] = message
             kind, text = _ACTIONS[name]
             call_id = _word(event.get("call_id"))
             right, mark, detail = _action_details(name, event)
@@ -654,7 +747,7 @@ class TaskTimeline:
         phase = {"failed": "Failed", "stopped": "Stopped"}.get(
             mark, "Finished" if result.get("status") == "success" else "Result recorded"
         )
-        text = tool.label("finished")
+        skipped = False
         activity = _dict(event.get("activity"))
         timing = _helper_times(activity, self.started)
         phases = previous.phases if previous else ()
@@ -671,11 +764,10 @@ class TaskTimeline:
                 right = right or duration
             if activity.get("cancelled") is True or mark == "stopped":
                 phase, mark, right = "Stopped", "stopped", "stopped"
-                if started is None:
-                    text = tool.label("skipped")
+                skipped = started is None
             elif started is None and mark == "failed":
                 phase, mark, right = "Rejected", "refused", "not run"
-                text = tool.label("skipped")
+                skipped = True
             phases += (TimelinePhase(phase, ended, source),)
             at = started if started is not None else queued
         elif previous:
@@ -685,6 +777,9 @@ class TaskTimeline:
         else:
             self._legacy_children.add(key)
             key = f"event:{seq}"
+        text = (
+            tool.label("skipped") if skipped else tool.result_label(confirmed=phase == "Finished")
+        )
         self._put(
             key,
             at,
@@ -928,6 +1023,7 @@ class TaskTimeline:
         ids = (call_id,)
         previous = self.rows.get(key)
         step = task.steps.get(call_id)
+        start_details = _start_details(event) if name == "tool_started" else ()
         call = request or calls.get(call_id, {})
         if name == "tool_call_requested":
             tool = _Tool.describe(call)
@@ -946,6 +1042,8 @@ class TaskTimeline:
         ):
             phase = "Started" if name == "tool_started" else "Queued"
             right, detail = previous.right, previous.detail
+            if start_details:
+                detail = (*detail, *(note for note in start_details if note not in detail))
             if (
                 name == "tool_started"
                 and previous.result_seq
@@ -956,14 +1054,23 @@ class TaskTimeline:
                     duration = _duration(finish.at_ms - at)
                     if duration:
                         right, detail = right or duration, (f"Took {duration}", *detail)
-            described = any(p.label in {"Proposed", "Queued", "Started"} for p in previous.phases)
+            operation, text = previous.operation, previous.text
+            if previous.result_seq and (
+                not operation
+                or not operation.name
+                or (operation.name == tool.name and not operation.subject and tool.subject)
+            ):
+                # The result can arrive before the request that names the file.
+                operation = tool
+                confirmed = any(
+                    p.seq == previous.result_seq and p.label == "Finished" for p in previous.phases
+                )
+                text = tool.result_label(confirmed=confirmed)
             self.rows[key] = replace(
                 previous,
-                kind=previous.kind if described else tool.kind,
-                operation=previous.operation or tool,
-                text=tool.label("finished")
-                if previous.result_seq and not described
-                else previous.text,
+                kind=operation.kind if operation else previous.kind,
+                operation=operation,
+                text=text,
                 at_ms=at if name == "tool_started" else previous.at_ms,
                 right=right,
                 detail=detail,
@@ -998,6 +1105,7 @@ class TaskTimeline:
                 running=True,
                 right="running",
                 phase="Started",
+                detail=start_details,
             )
         elif name == "tool_call_rejected":
             self._tools.pop(key, None)
@@ -1022,7 +1130,7 @@ class TaskTimeline:
                 step_ids=ids,
                 mark=mark,
                 right=right,
-                detail=(code,) if code else (),
+                detail=_rejection_detail(event.get("error"), code),
                 phase="Cancelled" if stopped else "Rejected",
             )
             if cause:
@@ -1030,6 +1138,10 @@ class TaskTimeline:
         else:
             self._tools.pop(key, None)
             mark, right, detail = _result(result)
+            if tool.name == "shell" and mark in ("passed", "failed"):
+                detail += _test_details(result, result.get("exit_code"))
+            elif tool.name == "tdd_change_check":
+                detail += _test_details(result, result.get("test_exit_code"))
             phase = {"failed": "Failed", "stopped": "Stopped"}.get(
                 mark, "Finished" if result.get("status") == "success" else "Result recorded"
             )
@@ -1047,6 +1159,7 @@ class TaskTimeline:
                 return
             begun = previous.at_ms if previous and previous.right == "running" else at
             if previous and previous.right == "running":
+                detail = (*detail, *previous.detail)
                 duration = _duration(at - begun)
                 if duration:
                     right = right or duration
@@ -1063,7 +1176,7 @@ class TaskTimeline:
                 begun,
                 seq,
                 tool.kind,
-                tool.label("finished"),
+                tool.result_label(confirmed=phase == "Finished"),
                 operation=tool,
                 step_ids=ids,
                 mark=mark,
@@ -1132,7 +1245,14 @@ class TaskTimeline:
             ts = record.get(field)
             if type(ts) is int and ts >= self.started:
                 phases.append(TimelinePhase(label, ts - self.started, None))
-        detail = (f"Job {job}",)
+        launch_details = tuple(
+            line
+            for line in source.detail
+            if line in _PERMISSION_NOTES.values() or line.startswith("Directory · ")
+        )
+        detail = (f"Job {job}", *launch_details)
+        if state == "exited":
+            detail += _test_details(record, code)
         if script:
             detail = (f"Command {program} {shlex.quote(script)}", *detail)
         if not active and type(record.get("ended_ms")) is not int:

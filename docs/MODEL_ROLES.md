@@ -87,9 +87,3 @@ process, and starts empty in a resumed session.
 The report lists files actually read during that review separately from the
 model's findings. Earlier context and a statement of confidence do not count as
 recorded source reads.
-
-Offline tests cover routing, shared usage, endpoint isolation, preflight failure,
-cleanup, actual file reads, forbidden tools, hooks, cancellation and mode restore.
-Default requests acquire no additional schemas or prompts. Review and routing
-quality have not been established by native model comparisons here, and this
-capability makes no token-saving claim.

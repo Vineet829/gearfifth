@@ -124,6 +124,7 @@ def test_keyboard_and_mouse_select_without_opening_then_fork_rewind_and_open():
     assert panel.view.chosen == "checkpoint:keys" and not controls.actions
     press(panel, "m")
     drawn = panel.drawn(42, 18)
+    assert "r Create & switch" in "\n".join(texts(drawn))
     row = find(drawn, "Create branch")
     panel.click(drawn.targets.at(6, row).action)
     press(panel, "r", "enter")
@@ -297,3 +298,20 @@ def test_narrow_and_wide_layout_keep_the_selected_lane_visible_and_offer_ascii(m
     assert all(
         style.removeprefix("class:") in screen_styles(False) for style in model.colors.values()
     )
+
+
+def test_summary_toggle_and_find_keep_exact_checkpoint_ids():
+    data = source()
+    data["nodes"][1]["activity_only"] = True
+    data["nodes"][2]["summary_parent"] = "root"
+    panel, _, _ = panel_with(data)
+    assert panel.view.graph.nodes["fix"].parent == "root"
+    assert "read" not in panel.view.graph.nodes
+    assert "e All" in "\n".join(texts(panel.drawn(42, 18)))
+    press(panel, "e")
+    assert panel.view.graph.nodes["fix"].parent == "read"
+    panel.view.chosen = "checkpoint:read"
+    press(panel, "e")
+    assert panel.view.chosen == "checkpoint:root"
+    press(panel, "/", "#", "4", "escape")
+    assert panel.view.chosen == "checkpoint:read"

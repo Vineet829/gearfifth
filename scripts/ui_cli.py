@@ -605,7 +605,7 @@ def approval(binary, screens):
     with fixture(binary) as f:
         result = f.run(input="/auto\n/status\n/sandbox\n/status\n/ask\n/quit\n")
         assert AUTO_LINE in result.stdout, result.stdout
-        assert "· permissions: Auto, asks only before destructive actions" in result.stdout
+        assert "· permissions: Auto, asks about destructive or unknown actions" in result.stdout
         if reason is None:
             assert (
                 SANDBOX_LINE in result.stdout

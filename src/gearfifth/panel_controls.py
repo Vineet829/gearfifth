@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from .activity_timeline import launched_job_id
 from .protocol import GearFifthError
 from .session import validate_session_id
+from .signs import FENCE_TRIGGERS, fence_words
 
 NOT_YET = "Not available yet."
 NOTHING_RUNNING = "Nothing is running"
@@ -40,6 +41,16 @@ class Result:
     value: object = None
 
 
+def _action_fence(rule: dict) -> bool:
+    return (
+        rule["kind"] == "fence" and rule["action"] == "hold" and rule["subject"] in FENCE_TRIGGERS
+    )
+
+
+def _active_fence(rules: list[dict]) -> bool:
+    return any(rule["on"] and _action_fence(rule) for rule in rules)
+
+
 def rule_words(rule: dict) -> str:
     """A rule as the Rules page says it, after "Holds"."""
     kind, subject, value = rule["kind"], rule.get("subject") or "", rule.get("value")
@@ -49,13 +60,14 @@ def rule_words(rule: dict) -> str:
         "change_file": f"before any change to {subject}",
         "change_folder": f"before any change in {subject}",
         "fails": f"when {subject or 'a test run'} fails {value or 2} times",
+        "consecutive_fails": f"when {subject} fails {value} times in a row",
         "sign": f"when it is {subject or 'slipping or going in circles'}",
         "new": "before something new",
         "helper_start": "before a helper starts",
         "helper_back": "when a helper comes back",
         "forecast_step": f"before {subject or 'this forecast step'}",
         "before_end": "before it finishes",
-        "fence": f"at your fence{': ' + subject if subject else ''}",
+        "fence": fence_words(subject),
         "budget_time": f"after {value} ms of agent time",
         "budget_steps": f"after {value} steps",
         "budget_calls": f"after {value} model calls",
@@ -280,23 +292,39 @@ class PanelControls:
         value is the new revision (hold_rules_changed follows)."""
         return self._run(lambda: Result(True, "Rules saved.", self.runtime.apply_rules(rules)))
 
-    def add_rule(self, kind: str, subject: str = "", value: int | None = None) -> Result:
-        """Add a rule that holds; the value is {id, revision}."""
+    def add_rule(
+        self, kind: str, subject: str = "", value: int | None = None, *, action="hold"
+    ) -> Result:
+        """Save a stop or a limit notification and return its id and revision."""
 
         def work() -> Result:
-            rules, _ = self.runtime.hold_rules()
+            rules, revision = self.runtime.hold_rules()
+            if kind == "fence" and subject in FENCE_TRIGGERS:
+                if _active_fence(rules):
+                    return Result(False, "Turn off the current fence before adding another.")
+                if any(_action_fence(rule) and rule["subject"] == subject for rule in rules):
+                    return Result(False, "Turn on the saved fence in Rules.")
             taken = {rule["id"] for rule in rules}
-            number = len(rules) + 1
+            # A delayed remove must not apply to a newly added rule of the same kind.
+            number = max(revision, len(rules)) + 1
             while f"{kind}-{number}" in taken:
                 number += 1
             rule = {"id": f"{kind}-{number}", "kind": kind, "subject": subject or ""}
-            rule.update(action="hold", on=True)
+            rule.update(action=action, on=True)
             if value is not None:
                 rule["value"] = value  # else the kind's own default, such as 2 for fails
+            if kind not in ("next_command", "before_end") and any(
+                (r["kind"], r["subject"], r["value"], r["action"])
+                == (kind, rule["subject"], value, action)
+                for r in rules
+            ):
+                return Result(False, "This rule is already in Rules.")
             revision = self.runtime.apply_rules([*rules, rule])
             kept = self.runtime.hold_rules()[0][-1]
             return Result(
-                True, f"Holds {rule_words(kept)}.", {"id": rule["id"], "revision": revision}
+                True,
+                "Notification saved." if action == "tell" else f"Holds {rule_words(kept)}.",
+                {"id": rule["id"], "revision": revision},
             )
 
         return self._run(work)
@@ -309,9 +337,13 @@ class PanelControls:
             rule = next((rule for rule in rules if rule["id"] == rule_id), None)
             if rule is None:
                 return Result(False, "No such rule")
+            if not rule["on"] and _action_fence(rule) and _active_fence(rules):
+                return Result(False, "Turn off the current fence before enabling another.")
             rule["on"] = not rule["on"]
             revision = self.runtime.apply_rules(rules)
             state = "On" if rule["on"] else "Off"
+            if rule["action"] == "tell":
+                return Result(True, "Notification " + state.lower() + ".", revision)
             return Result(True, f"{state}: holds {rule_words(rule)}.", revision)
 
         return self._run(work)
@@ -325,6 +357,8 @@ class PanelControls:
             if rule is None:
                 return Result(False, "No such rule")
             revision = self.runtime.apply_rules([item for item in rules if item is not rule])
+            if rule["action"] == "tell":
+                return Result(True, "Notification removed.", revision)
             return Result(True, f"Removed: holds {rule_words(rule)}.", revision)
 
         return self._run(work)
@@ -475,6 +509,25 @@ class PanelControls:
             return Result(False, error.message)
         return Result(True, "", page["data"])
 
+    async def step_preview(self, result_seq: int) -> Result:
+        """An optional excerpt should never interrupt reading or replace a user action."""
+        read = getattr(self.runtime, "inspect_async", None)
+        if read:
+            for delay in (0, 0.1, 0.3):
+                await asyncio.sleep(delay)
+                try:
+                    page = (await read("details", event_seq=result_seq))["data"]
+                except GearFifthError as error:
+                    if error.code == "busy":
+                        continue
+                    break
+                record = page.get("record", {})
+                excerpt = page.get("failure_excerpt")
+                if record.get("event_seq") == result_seq and isinstance(excerpt, str):
+                    return Result(True, value=(excerpt, bool(record.get("capture_truncated"))))
+                break
+        return Result(True)
+
     async def compare(self, seq: int) -> Result:
         """The files as they were at event ``seq`` against now: a list of {path, added,
         removed, new, gone}."""
@@ -611,13 +664,15 @@ class PanelControls:
         finally:
             self._timeline_changing = False
 
-    async def checkpoint_steps(self, node_id: str) -> Result:
+    async def checkpoint_steps(self, node_id: str, *, grouped=False) -> Result:
         session = getattr(getattr(self.runtime, "session", None), "id", None)
         recorder = getattr(getattr(self.runtime, "agent", None), "timelines", None)
         if not recorder or not self._session_open(session):
             return Result(False, "This timeline session is no longer open")
         try:
-            value = await asyncio.to_thread(recorder.index.checkpoint_steps, session, node_id)
+            value = await asyncio.to_thread(
+                recorder.index.checkpoint_steps, session, node_id, grouped=grouped
+            )
             return Result(True, "", value)
         except (GearFifthError, OSError, ValueError) as error:
             return Result(False, str(error))
@@ -819,5 +874,5 @@ class PanelControls:
         return self._run(work)
 
     def agent_facts(self) -> Result:
-        """The agent's facts for the Agent page, read-only (polled every 5 s while open)."""
+        """Read the current agent configuration without changing it."""
         return self._run(lambda: Result(True, "", self.runtime.agent_facts()))

@@ -8,7 +8,7 @@ so it is tested without a terminal. The window, its keys and its clicks live in
 
 The overview follows the task's individual steps and shows plan progress and
 timing. The request, live loading indicator, approval prompt and reply live in
-the conversation. Track adds chapters and forecasts to the history.
+the conversation. The step list can also be grouped into chapters.
 The panel uses the terminal's own background, light rules, one accent, amber for
 attention, and red and green for outcomes.
 """
@@ -23,7 +23,7 @@ import sys
 import time
 import unicodedata
 from bisect import bisect_left, bisect_right
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from functools import cached_property
 from heapq import heapify, heappop, heappush
 from typing import TYPE_CHECKING
@@ -39,17 +39,30 @@ from prompt_toolkit.layout.controls import UIContent, UIControl
 from prompt_toolkit.mouse_events import MouseButton, MouseEventType
 from prompt_toolkit.utils import get_cwidth
 
-from .activity import AWAY_MS, ActivityModel, name_of, plural
+from . import custom_rules
+from .activity import AWAY_MS, ActivityModel, plural
 from .activity_timeline import TimelineStep, tool_nouns
+from .terminal_pixels import pixels_available, tab_strip
 from .terminal_select import cell_index, highlight, word_span
 from .terminal_style import clock, fit_text, took, wrap_fragments
+from .terminal_work import PAGES as WORK_PAGES
+from .terminal_work import TerminalWork, work_rows
+from .work_panel import (
+    ACTIVITY_PAGES,
+    WORK_TABS,
+    WORK_VIEWS,
+    grouped_steps,
+    option_heading,
+    rule_choices,
+    work_tab,
+)
 
 if TYPE_CHECKING:
     from .terminal_timeline_changes import TimelineComparison
 
 # Panel content widths exclude the one-column rule on the left.
 PANEL_COLUMNS = 42
-TIMELINES_MAX_COLUMNS = 96
+WIDE_PANEL_COLUMNS = 96
 TIMELINES_PAGES = {"timelines", "checkpoint-steps", "timeline-changes", "branch-result"}
 # Columns of space left and right of the text: nothing touches the panel's edges.
 MARGIN = 2
@@ -98,7 +111,7 @@ PLAIN = {
 _PLAIN_WORDS = str.maketrans({MARKS[name]: PLAIN[name] for name in MARKS})
 # Line breaks and other controls in a snapshot's words, drawn as spaces.
 _CONTROLS = re.compile(r"[\x00-\x1f\x7f]")
-# Block elements, shades and filled squares: never drawn, even when words carry them.
+# Only the local pixel renderer can draw blocks. Strip them from external words.
 _BLOCKS = re.compile("[▀-▟■□▬▮▰▱]")
 
 # The styles: nothing else is drawn with.
@@ -111,7 +124,7 @@ AMBER = "class:panel-amber"
 FAILED = "class:panel-failed"
 PASSED = "class:panel-passed"
 
-PAGES = ("track", "rules", "agent", "session")
+PAGES = ("track", "rules", "step_menu", "prompt_reader")
 _COMPARISON_NAVIGATION = {
     "toggle",
     "browse",
@@ -122,7 +135,7 @@ _COMPARISON_NAVIGATION = {
     "graph-show",
     "graph-refresh",
 }
-# Track's filter (v): what its steps list keeps.
+# Chapter filter (v): what its steps list keeps.
 FILTERS = ("all", "edits", "runs", "failures", "my turns")
 _KEEPS = {
     "edits": lambda step: step.kind == "edit",
@@ -130,17 +143,10 @@ _KEEPS = {
     "failures": lambda step: step.mark == "failed",
     "my turns": lambda step: step.kind == "you",
 }
-# A chapter's title column and its length line's longest, on Track.
+# A chapter's title column and its length line's longest.
 CHAPTER_TITLE = 20
 CHAPTER_CELLS = 6
 SIGNS = {"slipping": "slipping", "circles": "going in circles"}
-# Where an Agent row's setting is changed, said on Enter.
-AGENT_HINTS = {
-    "Model": "/model changes the model",
-    "Works as": "Tab switches the mode, Shift-Tab the permissions",
-    "Context": "/compact makes room",
-    "Memory": "/memory says more",
-}
 # How long a block holds its place when the panel is short: higher stays longer.
 NEVER = 99
 # A page shown with fewer rows than this scrolls only after the empty rows went.
@@ -151,15 +157,22 @@ PAGE_LEAST = 6
 class View:
     """What the person did with the panel."""
 
-    # The open page (track, rules, agent, session), or None for the calm view.
+    # The open page (track or rules), or None for the calm view.
     page: str | None = None
     # The panel has the keyboard (F3, or a click on a row).
     browsing: bool = False
     # The chosen row's key (a Choice's), and a page's row opened in place.
     chosen: str | None = None
     opened: str | None = None
-    # Track's filter: an index into FILTERS.
+    # Only the opened failure can hold a short, redacted excerpt. It is not
+    # part of the searchable timeline, exported steps, or the session model.
+    preview_seq: int | None = None
+    preview_in_chat: bool = False
+    preview: tuple[str, bool] | None = field(default=None, repr=False)
+    # Chapter filter: an index into FILTERS.
     filter: int = 0
+    folded_chapter: str | None = None  # suppress the live preview after closing it
+    menu_prompts: tuple | None = None  # folded list position while choosing a step view
     # A long page's first row shown.
     top: int = 0
     # The overview follows new steps until the reader moves back in time.
@@ -170,19 +183,26 @@ class View:
     search_editing: bool = False
     exact_filter: bool = False
     search_cursor: int = 0
+    before_search: tuple | None = None
     _listings: _TimelineListings = field(
         default_factory=lambda: _TimelineListings(), init=False, repr=False, compare=False
     )
-    # An earlier task opened on Session (oldest first).
+    # An earlier task expanded in Steps (oldest first).
     past: int | None = None
-    # The stop points (p) or watches (w) offered for the chosen row:
+    # Prompt within the selected task. None follows the newest prompt.
+    prompt: int | None = None
+    reader: tuple | None = field(default=None, repr=False)  # previous page, position, text
+    _range: tuple = field(default=(), init=False, repr=False, compare=False)
+    # The stop points (p) or watches (t) offered for the chosen row:
     # (words, kind, subject, value) each.
     chooser: tuple = ()
     watching: bool = False
+    rule_draft: custom_rules.Draft | None = None
     graph_save_task: asyncio.Future | None = field(default=None, repr=False)
     # The note being written (m), or None.
     field: str | None = None
     note_target: str = ""
+    note_pending: object | None = None
     # Live controls belong to one journal task. A confirmed stop also names its row.
     control_scope: tuple[int, str] | None = None
     can_steer: bool = False
@@ -192,8 +212,6 @@ class View:
     # until ``said_until`` (ms).
     said: str = ""
     said_until: int = 0
-    # The Agent page's rows from controls.agent_facts(): (label, words, items) each.
-    facts: tuple | None = None
     graph_available: bool = False
     step_session: str | None = None
     step_has_checkpoint: bool = False
@@ -207,6 +225,7 @@ class View:
     graph_anchor: str | None = None
     graph_saved_node: str | None = None
     graph_more: bool = False
+    graph_all: bool = False
     graph_started_agent: tuple[str, str] | None = None
     graph_start_origin: tuple[str, str, str] | None = None
     graph_steps: tuple[TimelineStep, ...] = ()
@@ -216,10 +235,60 @@ class View:
     copying_patch: bool = False
     # Drawn over the conversation (a narrow terminal), not beside it.
     overlay: bool = False
+    work: TerminalWork | None = None
+    everything: bool = False
+    chapter_step: str | None = None
+    wide_tabs: frozenset[str] = frozenset({"timelines"})
+    pause_scope: tuple[int, str] | None = None
+
+    @property
+    def tab(self):
+        return work_tab(self.page) if self.page in WORK_PAGES else "activity"
+
+    @property
+    def width_tab(self):
+        if self.page in TIMELINES_PAGES:
+            return "timelines"
+        return self.page if self.page in ("changes", "rules") else "activity"
+
+    @property
+    def activity_pages(self):
+        return tuple(
+            (number, "activity" if page == "steps" else page)
+            for number, page in enumerate(ACTIVITY_PAGES, 1)
+            if page != "timelines" or (self.work and self.graph_available)
+        )
+
+    def prompt_number(self, task):
+        return len(task.followups) if self.prompt is None else min(self.prompt, len(task.followups))
+
+    def prompt_steps(self, task):
+        steps = task.timeline
+        if not self.work or not task.followups:
+            return steps
+        part = self.prompt_number(task)
+        start = task.followups[part - 1][0] if part else 0
+        end = task.followups[part][0] if part < len(task.followups) else len(steps)
+        # Summary already has the prompt as its heading. Everything retains its receipt.
+        if part and not (self.everything or self.search_query or self.chapter_step):
+            start += 1
+        if not self._range or self._range[0] is not steps or self._range[1:3] != (start, end):
+            self._range = (steps, start, end, steps[start:end])
+        return self._range[3]
 
     def timeline_listing(self, steps: tuple[TimelineStep, ...]) -> _TimelineListing:
         """The current search results and their keyboard rows, in timeline order."""
-        return self._listings.get(steps, self.search_query, exact=self.exact_filter)
+        listing = self._listings.get(steps, self.search_query, exact=self.exact_filter)
+        if self.work and not self.everything and not self.search_query.strip():
+            if self.chapter_step and self.chosen == self.chapter_step:
+                return listing.with_step(self.chapter_step)
+            return listing.condensed
+        return listing
+
+    def reset_search(self):
+        self.before_search = None
+        self.exact_filter = False
+        self.search_query, self.search_cursor, self.search_editing = "", 0, False
 
     def position(self) -> tuple:
         return self.chosen, self.opened, self.top, self.follow, self.review_at
@@ -361,9 +430,19 @@ _GRAPH_MARKS = "─│●○├┤┼╰╯┴…·›"
 class _CheckpointGraph:
     """Lay out saved checkpoints once. Live agent controls can change between saves."""
 
-    def __init__(self, value):
+    def __init__(self, value, *, everything=False):
         self._read_heads(value)
-        self._layout(value.get("nodes", ()))
+        nodes = value.get("nodes", ())
+        self.has_activity = any(n.get("activity_only") for n in nodes)
+        self.grouped = set()
+        if not everything and self.has_activity:
+            self.grouped = {n["id"] for n in nodes if "summary_parent" in n}
+            nodes = [
+                {**n, "parent": n.get("summary_parent", n["parent"])}
+                for n in nodes
+                if not n.get("activity_only")
+            ]
+        self._layout(nodes)
 
     def update_status(self, value):
         # The index shares its immutable node list until a checkpoint or branch changes.
@@ -658,6 +737,7 @@ class _Row:
     # Words of their own that a click acts on: (start, end, action, key), in text cells.
     words: list = field(default_factory=list)
     cursor: int | None = None
+    margin: int | None = None
 
 
 @dataclass
@@ -684,17 +764,6 @@ def _span(low: int, high: int) -> str:
     return f"{took(low)}–{took(high)}"
 
 
-def _short(count: int) -> str:
-    """Tokens in a few characters: 930, 9.3k, 80k, 1.2M."""
-    if count < 1000:
-        return str(count)
-    if count < 10_000:
-        return f"{count / 1000:.1f}k"
-    if count < 1_000_000:
-        return f"{round(count / 1000)}k"
-    return f"{count / 1_000_000:.1f}M"
-
-
 def _count(number: int, one: str, many: str) -> str:
     return f"{number} {one if number == 1 else many}"
 
@@ -703,10 +772,12 @@ def _cells(parts) -> int:
     return sum(get_cwidth(part[1]) for part in parts)
 
 
-def _clean(text) -> str:
-    """A snapshot's words on one row: no controls, no block shapes, single spaces."""
+def _clean(text, *, preserve=False) -> str:
+    """Clean one row. Keep indentation in code and recorded output."""
+    if preserve:
+        text = str(text or "").expandtabs(4)
     text = _BLOCKS.sub("", _CONTROLS.sub(" ", str(text or "")))
-    return " ".join(text.split())
+    return text if preserve else " ".join(text.split())
 
 
 def _unmark(text: str) -> tuple[str, str]:
@@ -844,7 +915,7 @@ class _Painter:
     def __init__(self, activity, width: int, now_ms: int, view: View):
         self.a, self.now, self.view = activity, now_ms, view
         graph_page = view.page in TIMELINES_PAGES
-        self.overview = view.page not in PAGES and not graph_page and not view.chooser
+        self.overview = view.page is None and not view.chooser
         self.width = width
         self.margin = min(MARGIN, max(0, (width - 1) // 2)) if graph_page else MARGIN
         self.inner = max(1, width - 2 * self.margin)
@@ -869,11 +940,12 @@ class _Painter:
         self.chosen: Choice | None = None
         self._keys: set[str] = set()
         self.listing = None
+        self.timed_step = None
         self.events: tuple[tuple[int, Choice], ...] = ()
         self.details: dict[str, _Row] = {}
         self.archive = (
             activity.earlier[view.past]
-            if view.page == "session"
+            if view.page == "track"
             and view.past is not None
             and 0 <= view.past < len(activity.earlier)
             else None
@@ -884,9 +956,9 @@ class _Painter:
 
     # ------------------------------------------------------------ rows
 
-    def say(self, text) -> str:
+    def say(self, text, *, preserve=False) -> str:
         """A snapshot's words, cleaned, in this terminal's marks."""
-        text = _clean(text)
+        text = _clean(text, preserve=preserve)
         if self.plain:
             text = text.translate(_PLAIN_WORDS)
         if self.graph_encoding:
@@ -1003,6 +1075,42 @@ class _Painter:
                 else []
             )
             return self.row([(TITLE, title)], right, words=targets)
+        if self.view.page == "plan":
+            data = self.view.work.data
+            count = "Reading…" if data.loading else ""
+            if data.plan and not data.failed:
+                done = sum(step["status"] == "done" for step in data.plan)
+                count = f"{done} of {len(data.plan)} done"
+                if self.inner < len(count) + 8:
+                    count = f"{done}/{len(data.plan)}"
+            return self.row(
+                [(ACCENT, "Plan")],
+                [(DIM, count), (ACCENT, " " + self.m["up"])],
+                words=[(0, self.inner, ("page", "activity"), "Esc")],
+            )
+        if self.view.page == "jobs":
+            title = "Background commands" if self.inner >= 32 else "Commands"
+            return self.row(
+                [(ACCENT, title)],
+                [(DIM, "Reading…" if self.view.work.data.loading else "Activity " + self.m["up"])],
+                words=[(0, self.inner, ("page", "activity"), "Esc")],
+            )
+        if self.view.page in WORK_PAGES:
+            hint = "j/k files"
+            if self.view.opened and self.inner >= 34:
+                hint += " · n/p hunks"
+            if self.view.work.data.loading:
+                hint = "Reading…"
+            if self.view.work.panel.columns() <= PANEL_COLUMNS + 1:
+                return self.row([(TITLE, "Files")], [(DIM, hint)])
+            wide = self.width > PANEL_COLUMNS
+            key = self.width_shortcut()
+            toggle = key + (" Narrow" if wide else " Widen")
+            return self.row(
+                [(ACCENT, toggle)],
+                [(DIM, hint)],
+                words=[(0, len(toggle), ("panel-width", not wide), key)],
+            )
         facts = []
         if a.task_started_ms is not None:
             if not a.plan and a.step_count:
@@ -1016,6 +1124,37 @@ class _Painter:
                     facts.clear()
                 if len("Activity " + elapsed) <= self.inner:
                     facts.append(elapsed)
+        if self.view.work and self.overview:
+            label = {
+                "done": "Finished",
+                "held": "Paused",
+                "keep_an_eye": "Keep an eye",
+                "needs_you": "Needs you",
+                "stopped": "Stopped",
+                "idle": "Ready",
+            }.get(a.now.level, "Working")
+            if a.now.mark == "failed":
+                label = "Last command failed"
+            style = {
+                "Last command failed": FAILED,
+                "Finished": PASSED,
+                "Paused": AMBER,
+                "Keep an eye": AMBER,
+                "Needs you": AMBER,
+            }.get(label, ACCENT)
+            mark = "▪ " if self.view.work.pixels else ""
+            left = [(style, mark + label)]
+            words = []
+            info = " · ".join(facts)
+            right = [(DIM, info)]
+            room = self.inner - _cells(left) - len(info) - 3
+            if self.view.pause_scope and room >= 5:
+                start = self.inner - len(info) - 7
+                right.insert(0, (ACCENT, "Pause  "))
+                words.append((start, start + 5, ("pause-task", *self.view.pause_scope), "h"))
+            elif self.view.browsing and room >= 8:
+                left += [(DIM, "  ← → tabs")]
+            return self.row(left, right, words=words)
         title = [(TITLE if self.overview else DIM, "Activity")]
         words = []
         if self.overview and self.view.graph_available:
@@ -1033,37 +1172,45 @@ class _Painter:
         """Give each plan item a segment when the available cells can distinguish it."""
         total, done = len(self.a.plan), self.a.plan_done
         count = f"{done} of {total} done"
-        cells = self.inner - len("Plan  ") - 2 - len(f"{total} of {total} done")
-        left = [(ACCENT, "Plan")]
+        label = "Plan"
+        cells = self.inner - len(label) - 4 - len(f"{total} of {total} done")
+        left = [(ACCENT, label)]
+        pixels = self.view.work and self.view.work.pixels and not self.plain
+        filled_mark = "▀" if pixels else self.m["heavy"]
+        empty_mark = "▀" if pixels else self.m["thin"]
+        active_mark = "▀" if pixels else self.m["active"]
         if cells >= 3 * total - 1 and cells >= 4:
-            left.append(("", "  "))
-            width, extra = divmod(cells - total + 1, total)
+            available = cells - total + 1
+            # Equal-width segments with a centered remainder for pixel meters.
+            width, extra = divmod(available, total)
+            left.append(("", " " * (2 + extra // 2 if pixels else 2)))
             for index, item in enumerate(self.a.plan):
                 if index:
                     left.append(("", " "))
-                size = width + (index < extra)
+                size = width + (not pixels and index < extra)
                 if item.status == "done":
-                    left.append((ACCENT, self.m["heavy"] * size))
+                    left.append((ACCENT, filled_mark * size))
                 elif item.status == "in_progress":
-                    left.extend([(ACCENT, self.m["active"]), (RULE, self.m["thin"] * (size - 1))])
+                    left.extend([(ACCENT, active_mark), (RULE, empty_mark * (size - 1))])
                 else:
-                    left.append((RULE, self.m["thin"] * size))
+                    left.append((RULE, empty_mark * size))
         elif cells >= 4:
             filled = max(int(done > 0), cells * done // total)
             left.extend(
                 [
                     ("", "  "),
-                    (ACCENT, self.m["heavy"] * filled),
-                    (RULE, self.m["thin"] * (cells - filled)),
+                    (ACCENT, filled_mark * filled),
+                    (RULE, empty_mark * (cells - filled)),
                 ]
             )
-        elif self.inner < len("Plan ") + len(count):
+        elif self.inner < len(label) + 1 + len(count):
             count = f"{done}/{total}"
-        plan = self.choice("overview:plan", ("page", "track", "row:plan"), "view plan", "summary")
+        action = ("page", "plan") if self.view.work else ("page", "track", "row:plan")
+        plan = self.choice("overview:plan", action, "view plan", "summary")
         return self.row(left, [("", count)], choice=plan, chevron=False)
 
     def line(self) -> _Row:
-        """The Track page's event history, current position and forecast."""
+        """The grouped event history, current position and forecast."""
         a, m = self.a, self.m
         label = "Timeline  "
         room = max(0, self.inner - len(label))
@@ -1116,6 +1263,7 @@ class _Painter:
         if usual is not None and usual.high_ms and a.task_started_ms is not None:
             step = next((step for step in reversed(a.steps) if step.running), None)
             if step is not None:
+                self.timed_step = step
                 spent = self.now - a.task_started_ms - step.at_ms
                 duration = f"{took(spent)} · usually {_span(usual.low_ms, usual.high_ms)}"
                 rows.append(
@@ -1158,6 +1306,27 @@ class _Painter:
         split = a.time_split
         if split is not None:
             parts = split.parts()
+            if self.view.work and self.view.work.pixels and a.elapsed_ms and self.inner >= 16:
+                bar = []
+                time = used = 0
+                for ms, style in (
+                    (split.model_ms, ACCENT),
+                    (split.steps_ms, DIM),
+                    (split.you_ms, AMBER),
+                    (split.unassigned_ms, RULE),
+                ):
+                    time += ms
+                    end = round(time * self.inner / a.elapsed_ms)
+                    if end > used:
+                        bar.append((style, "▄" * (min(self.inner, end) - used)))
+                    used = end
+                return [
+                    self.row(bar),
+                    *(
+                        self.row([(DIM, text)])
+                        for text in _wrap(" · ".join(parts), self.inner, len(parts))
+                    ),
+                ]
             return [
                 self.row([(DIM, text)]) for text in _wrap(" · ".join(parts), self.inner, len(parts))
             ]
@@ -1200,7 +1369,13 @@ class _Painter:
                 since = clock(sign.since_ms)
             elif a.now.since_ms is not None and started is not None:
                 since = clock(a.now.since_ms - started)
-            rows = [self.row([(AMBER, title)], [(DIM, f"since {since}")] if since else [])]
+            if self.view.work:
+                title = SIGNS.get(sign.kind, sign.kind).capitalize() if sign and sign.kind else ""
+            rows = (
+                [self.row([(AMBER, title)], [(DIM, f"since {since}")] if since else [])]
+                if title
+                else []
+            )
             reasons = sign.lines if sign is not None and sign.lines else a.now.lines
             if reasons:
                 rows.append(self.row(self.words(reasons[0])))
@@ -1231,27 +1406,43 @@ class _Painter:
         return f"{len(self.a.still_open)} · {_clean(first)}"
 
     def page_links(self) -> _Row:
-        """The four pages share one line so there is room for the running history."""
-        labels = [page.title() for page in PAGES]
-        numbered = self.inner >= sum(len(label) + 2 for label in labels) + 6
-        compact = self.inner < sum(map(len, labels)) + 6
-        x, parts, words = 0, [], []
-        for number, (page, label) in enumerate(zip(PAGES, labels), 1):
-            key = str(number)
-            if parts:
-                parts.append(("", "  "))
-                x += 2
+        """Keep the Activity destinations on one line, even in compact panels."""
+        links = [
+            (page, str(n), "Steps" if page == "activity" else page.title())
+            for n, page in self.view.activity_pages
+        ]
+        width = sum(len(label) for _, _, label in links)
+        gaps = len(links) - 1
+        # Borrow one cell from each edge when the links almost fit with two spaces.
+        margin = self.margin
+        if self.view.work and self.inner < width + 2 * gaps <= self.inner + 2:
+            margin = max(0, margin - 1)
+        room = self.width - 2 * margin
+        compact = room < width + gaps
+        gap = "  " if room >= (len(links) if compact else width) + gaps * 2 else " "
+        numbered = not self.view.work and room >= width + 2 * len(links) + gaps * len(gap)
+        # Keep the first link aligned with the header, even when the last
+        # link needs one more column on the right.
+        spare = max(0, room - width - gaps * len(gap))
+        x = spare // 2 if self.view.work else min(self.margin - margin, spare)
+        parts, words = [("", " " * x)] if x else [], []
+        active = self.view.width_tab
+        for page, key, label in links:
+            if words:
+                parts.append(("", gap))
+                x += len(gap)
             start = x
             if numbered:
                 parts.append((DIM, key + " "))
                 x += 2
             label = key if compact else label
-            if x + len(label) > self.inner:
+            if x + len(label) > room:
                 break
-            parts.append(("", label))
+            style = (ACCENT + " bold" if page == active else DIM) if self.view.work else ""
+            parts.append((style, label))
             x += len(label)
             words.append((start, x, ("press", f"index:{page}", ("page", page)), key))
-        return self.row(parts, words=words)
+        return _Row([*parts, ("", " " * (room - x))], words=words, margin=margin)
 
     def event_choice(self, event) -> Choice:
         key = f"event:{event.key}"
@@ -1264,7 +1455,7 @@ class _Painter:
             f"{clock(event.at_ms)}, {event.text}",
         )
 
-    def event_row(self, event, choice: Choice) -> _Row:
+    def event_row(self, event, choice: Choice, *, branch="") -> _Row:
         m = self.m
         if event.mark == "failed":
             mark = (FAILED, m["failed"])
@@ -1283,7 +1474,14 @@ class _Painter:
         stamp = clock(event.at_ms).rjust(self.stamp_width)
         label = self.say(event.text)
         right = self.say(event.right)
-        left = [pointer, (DIM, stamp), ("", " "), mark, ("", " ")]
+        # The selection arrow lives in the gutter so timestamps and the
+        # prompt tree keep their columns when focus moves.
+        gutter = self.view.work and self.margin == 2
+        left = [(DIM, stamp), ("", " "), mark, ("", " ")]
+        if not gutter:
+            left.insert(0, pointer)
+        elif branch:
+            left.insert(0, (DIM, branch + " "))
         if (
             event.mark == "failed"
             and right in _SHORT_FAILURES
@@ -1307,7 +1505,32 @@ class _Painter:
         result = (
             [(FAILED if event.mark == "failed" else DIM, right)] if show_result and right else []
         )
-        room = max(1, self.inner - _cells(left) - _cells(result) - bool(result))
+        gap = 2 if self.view.work and self.inner >= 30 else 1
+        if self.view.work:
+            if event.kind == "read" and not result and re.fullmatch(r"\d+s", right):
+                if _cells(left) + get_cwidth(label + right) + gap <= self.inner:
+                    result = [(DIM, right)]
+            timed = self.timed_step and (
+                set(event.step_ids).intersection(self.timed_step.step_ids)
+                or not event.step_ids
+                and event.at_ms == self.timed_step.at_ms
+            )
+            if (
+                event.kind == "run"
+                and event.running
+                and not timed
+                and not result
+                and right == "running"
+            ):
+                elapsed = took(max(0, self.a.elapsed_ms - event.at_ms))
+                if _cells(left) + get_cwidth(label + elapsed) + gap <= self.inner:
+                    result = [(ACCENT, elapsed)]
+            if event.kind == "edit" and result and re.fullmatch(r"\+\d+(?: [−-]\d+)?", right):
+                add, _, removed = right.partition(" ")
+                result = [(PASSED, add)]
+                if removed:
+                    result.append((FAILED, " " + removed))
+        room = max(1, self.inner - _cells(left) - _cells(result) - (gap if result else 0))
         if get_cwidth(label) > room and event.kind == "you":
             # The question mark and outcome already identify an approval.
             label = label.removeprefix("Approval · ")
@@ -1324,9 +1547,15 @@ class _Painter:
             # Its first word goes before any of the program's name does.
             label = label.partition(" ")[2]
             label = label[:1].upper() + label[1:]
-        return self.row([*left, ("", _middle(label, room))], result, choice=choice, chevron=False)
+        row = self.row(
+            [*left, ("", _middle(label, room))], result, choice=choice, chevron=False, gap=gap
+        )
+        if gutter:
+            row.parts = [pointer, *row.parts, ("", "  ")]
+            row.margin = 0
+        return row
 
-    def event_details(self, event, parent: Choice, *, read_only=False) -> list[_Row]:
+    def event_details(self, event, parent: Choice, *, read_only=False, receipts=()) -> list[_Row]:
         """Wrapped lines can each take the cursor, including in a very short panel."""
         heading = self.event_row(event, parent).parts
         visible = "".join(text for _, text in heading)
@@ -1384,9 +1613,21 @@ class _Painter:
                 detail_row("label", [("", extra)])
         if target and target not in label and target not in visible:
             detail_row("target", [("", target)])
+        # Only the display combines phases. Checkpoints still use the original event.
+        phases = [(phase, phase.label, phase.label) for phase in event.phases]
+        for receipt in receipts:
+            for phase in receipt.phases:
+                label = phase.label
+                if ":hook:" in receipt.key or receipt.key.startswith("hook:"):
+                    label = f"{receipt.text} · {label.lower()}"
+                elif label == "Requested":
+                    label = "Approval requested"
+                phases.append((phase, receipt.key + "/" + phase.label, label))
+        if receipts:
+            phases.sort(key=lambda item: (item[0].at_ms, item[0].seq or 0))
         phases = [
-            (phase.label, f"{clock(phase.at_ms)}.{phase.at_ms % 1000:03d}", self.say(phase.label))
-            for phase in event.phases
+            (key, f"{clock(phase.at_ms)}.{phase.at_ms % 1000:03d}", self.say(label))
+            for phase, key, label in phases
         ]
         # Keep a single aligned label column. Reclaim one cell when that alone
         # fits a full label, as with "Preparing model request 1" at 42 columns.
@@ -1414,6 +1655,14 @@ class _Painter:
                     tail = " " * indent + tail
             detail_row(f"phase:{key}", [(DIM, stamp), ("", gap + text)], tail)
         words = [self.say(item) for item in event.detail]
+        if self.view.work and right and visible.rstrip().endswith(" " + right):
+            words = [word for word in words if word != f"Took {right}"]
+        for receipt in receipts:
+            words.extend(
+                self.say(line) + " for your answer"
+                for line in receipt.detail
+                if line.startswith("Waited ")
+            )
         if event.mark == "failed" and right in _SHORT_FAILURES:
             # Find still indexes the recorded code. The inspector uses its readable form.
             words = [word for word in words if word != right.replace(" ", "_")]
@@ -1429,8 +1678,38 @@ class _Painter:
             words.append(f"At {clock(event.at_ms)}.{event.at_ms % 1000:03d}")
         for sentence in dict.fromkeys(filter(None, words)):
             detail_row(f"note:{sentence}", [("", sentence)])
+        if (
+            not read_only
+            and event.mark == "failed"
+            and event.result_seq
+            and self.view.preview_seq == event.result_seq
+            and self.view.preview
+        ):
+            excerpt, truncated = self.view.preview
+            caption = "Output excerpt" + (" · truncated" if truncated else "")
+            detail_row("excerpt", [(FAILED, caption)])
+            for i, line in enumerate(excerpt.splitlines()):
+                detail_row(f"excerpt-{i}", [("", self.say(line, preserve=True))])
         if read_only:
             return rows
+        if (
+            self.view.work
+            and event.operation
+            and event.operation.name in ("edit", "write")
+            and event.result_seq
+            and not event.running
+            and event.mark in ("", "passed")
+            and any(p.seq == event.result_seq and p.label == "Finished" for p in event.phases)
+            and event.operation.subject
+            and sum(f.path == event.operation.subject for f in self.a.changes.files) == 1
+        ):
+            choice = self.choice(
+                f"{parent.key}/changes",
+                ("step-change", event.operation.subject),
+                "go",
+                "detail",
+            )
+            rows.append(self.row([("", "    "), (ACCENT, "View in Changes")], choice=choice))
         if self.view.step_session:
             from .timeline_steps import step_range
 
@@ -1468,8 +1747,14 @@ class _Painter:
                 rows[:0] = links
         if event.job_id:
             rows += self.event_controls(event, parent)
+            if self.view.work and self.archive is None:
+                link = self.choice(
+                    parent.key + "/jobs", ("page", "jobs", "job:" + event.job_id), "open", "detail"
+                )
+                rows.append(self.row([("", "    "), (ACCENT, "Command output")], choice=link))
         result_seq = event.job_launch_seq if event.job_id else event.result_seq
-        if result_seq is not None or (
+        can_jump = event.job_id or event.mark != "failed" or self.view.preview_in_chat
+        if (result_seq is not None and can_jump) or (
             event.running
             and not event.job_id
             and event.parent_call_id is None
@@ -1537,7 +1822,7 @@ class _Painter:
         if index is not None:
             event = listing.steps[index]
             choice = self.event_choice(event)
-            rows = self.event_details(event, choice)
+            rows = self.event_details(event, choice, receipts=listing.receipts.get(event.key, ()))
             self.details = {row.choice.key: row for row in rows}
             opened = ((index, choice), *((index, row.choice) for row in rows))
             self.events = self.events[:index] + opened + self.events[index + 1 :]
@@ -1557,7 +1842,8 @@ class _Painter:
         before = fit_text(v.search_query[:pos], max(0, room - 1), keep_end=True)
         after = fit_text(v.search_query[pos:], room - get_cwidth(before))
         if files:
-            placeholder, action = "File path", ("compare-find",)
+            placeholder = "File path"
+            action = ("search",) if v.page == "changes" else ("compare-find",)
         elif checkpoints:
             placeholder, action = "Label, branch or #number", ("graph-find",)
         elif exact:
@@ -1571,7 +1857,7 @@ class _Painter:
                 (
                     self.inner - len(clear),
                     self.inner,
-                    ("escape" if files else "search-clear",),
+                    ("escape" if files and v.page != "changes" else "search-clear",),
                     "Esc",
                 )
             )
@@ -1596,11 +1882,11 @@ class _Painter:
                 else plural(total, "step")
             )
         tail, unseen = "", 0
-        jump = self.archive is None and not v.follow
+        jump = self.archive is None and not v.follow and v.prompt is None
         if jump:
             unseen = max(0, len(self.a.timeline) - v.review_at) if v.review_at is not None else 0
             tail = f"{unseen} new {self.m['down']}" if unseen else "End latest"
-        elif self.archive is None and self.a.task_ended_ms is None:
+        elif self.archive is None and v.prompt is None and self.a.task_ended_ms is None:
             tail = "Live"
 
         def fits():
@@ -1617,6 +1903,10 @@ class _Painter:
             where = "" if jump else str(total)
         if not fits() and jump:
             tail = self.m["down"]
+        if v.work and not filtering and not v.search_editing:
+            if where == plural(total, "step") and not v.everything:
+                where = str(total)
+            return self.steps_toolbar(where, tail, jump)
         left, targets = [(ACCENT, name)], []
         right = [(DIM, where)] if where else []
         if tail:
@@ -1634,7 +1924,46 @@ class _Painter:
                 targets.append((start, start + 8, ("exact-filter",), "?"))
         return self.row(left, right, words=targets)
 
-    def timeline_window(self, room: int) -> tuple[list, int]:
+    def steps_toolbar(self, where="", tail="", jump=False):
+        """Keep Find and the view menu reachable, including inside the watch picker."""
+        mode = "Everything" if self.view.everything else "Summary"
+        label = mode if self.archive else mode + " " + self.m["down"]
+        menu = ("listing",) if self.archive else ("page", "step_menu")
+        # Compact the range before dropping either control on a busy task.
+        budget = self.inner - len("Find   ") - len(label) - 2
+
+        def size():
+            return get_cwidth(where) + get_cwidth(tail) + (3 if where and tail else 0)
+
+        if size() > budget and tail == "End latest":
+            tail = "Latest"
+        if size() > budget:
+            where = where.replace(" of ", "/")
+        if size() > budget and tail:
+            where = ""
+        right = [(DIM, where)] if where else []
+        targets = []
+        if tail:
+            if where:
+                right.append((RULE, " · "))
+            right.append((ACCENT if jump else DIM, tail))
+            if jump:
+                targets.append((self.inner - get_cwidth(tail), self.inner, ("edge", "last"), "End"))
+        left = []
+        for text, style, action, shortcut in (
+            ("Find", DIM, ("search",), "/"),
+            (label, ACCENT, menu, "e" if self.archive else ""),
+        ):
+            gap = "   " if left else ""
+            start = _cells(left) + len(gap)
+            if start + len(text) + 2 + _cells(right) <= self.inner:
+                left.extend([("", gap), (style, text)])
+                targets.append((start, start + len(text), action, shortcut))
+        return self.row(left, right, words=targets)
+
+    def timeline_window(self, room: int, *, prompts=()) -> tuple[list, int]:
+        """Put the toolbar above all prompts and keep the steps under the open one."""
+        room -= len(prompts)
         if room <= 0:
             return [], 0
         if room == 1 and self.view.search_editing:
@@ -1643,11 +1972,15 @@ class _Painter:
         if not self.events:
             rows = [self.timeline_heading(0, 0, 0)]
             if searching:
+                rows.append(self.search_row())
                 empty = "No matching steps" if self.view.search_query else "No steps yet"
-                rows.extend([self.search_row(), self.row([(DIM, empty)])])
             else:
-                rows.append(self.row([(DIM, "No steps recorded")]))
-            return rows[:room], 0
+                empty = "No steps recorded"
+            if prompts and len(rows) + 1 < room:
+                rows.append(self.blank())
+            rows.extend(prompts)
+            rows.append(self.row([(DIM, empty)]))
+            return rows[: room + len(prompts)], 0
         failure = self.listing.last_failure if room >= 6 and not self.view.search_editing else None
         headings = min(room - 1, 1 + int(searching) + int(failure is not None))
         height = room - headings
@@ -1681,17 +2014,25 @@ class _Painter:
         if failure is not None:
             label = "! Last failure" if self.inner >= 14 else "! Failure"
             action = ("last-failure", "event:" + failure.key)
-            result = self.say(failure.right)
+            in_view = self.view.work and any(choice.key == action[1] for _, choice in visible)
+            result = "" if in_view else self.say(failure.right)
             rows.append(
                 self.row(
-                    [(ACCENT, label), (DIM, "  " + self.say(failure.text))],
+                    [(ACCENT, label), (DIM, "" if in_view else "  " + self.say(failure.text))],
                     [(DIM, result)] if get_cwidth(result) + len(label) + 8 <= self.inner else (),
                     words=[(0, self.inner, action, "!")],
                 )
             )
+        if self.view.work and rows and len(rows) + len(visible) < room:
+            rows.append(self.blank())
+        rows.extend(prompts)
         for index, choice in visible:
+            branch = ""
+            if prompts and not self.plain:
+                branch = "└" if index == len(self.listing.steps) - 1 else "├"
             rows.append(
-                self.details.get(choice.key) or self.event_row(self.listing.steps[index], choice)
+                self.details.get(choice.key)
+                or self.event_row(self.listing.steps[index], choice, branch=branch)
             )
         return rows, top
 
@@ -1699,28 +2040,48 @@ class _Painter:
         """Describe the page destinations before the first timeline entry."""
         browsing = self.view.browsing
         label_width = 8 if browsing else 9
-        pages = (
-            ("track", "Track", "Chapters and files"),
-            ("rules", "Rules", "Stops and watches"),
-            ("agent", "Agent", "Model and context"),
-            ("session", "Session", "Task history"),
-        )
+        descriptions = {
+            "activity": "Task activity",
+            "rules": "Stops and watches",
+            "timelines": "Checkpoints and branches",
+        }
         rows = []
-        for number, (page, label, words) in enumerate(pages, 1):
+        for number, page in self.view.activity_pages:
+            label = "Steps" if page == "activity" else page.title()
+            words = descriptions[page]
             choice = self.choice(f"index:{page}", ("page", page), kind="index")
-            left = [(DIM, f"{number} ")] if browsing else []
-            left += [("", label.ljust(label_width)), (DIM, self.say(words))]
+            key = str(number)
+            left = [(DIM, key + " ")] if browsing else []
+            left += [("", label.ljust(max(label_width, len(label) + 1))), (DIM, self.say(words))]
             rows.append(self.row(left, choice=choice, lead=browsing))
         return rows
 
     # ------------------------------------------------------------ the pages
 
+    def step_menu(self) -> list:
+        rows = [self.heading("Show steps"), self.blank()]
+        for everything, label in enumerate(("Summary", "Everything")):
+            selected = self.view.everything == everything
+            choice = self.choice("show:" + label, ("show-steps", bool(everything)), "show")
+            right = [(ACCENT, self.m["passed"])] if selected else []
+            rows.append(self.row([("", label)], right, choice=choice, lead=True, chevron=False))
+        rows += [self.blank(), self.heading("Open"), self.blank()]
+        for label, shortcut, target in (
+            ("Chapters", "v", ("page", "track")),
+            ("Background commands", "j", ("page", "jobs")),
+        ):
+            choice = self.choice("show:" + label, target)
+            rows.append(self.row([("", label)], [(DIM, shortcut)], choice=choice, lead=True))
+        return rows
+
     def track(self) -> list:
         a, v = self.a, self.view
+        if v.opened == "history":
+            return self.folded_tasks()
         right = plural(len(a.chapters), "chapter")
         if v.filter:
             right += " · " + FILTERS[v.filter]
-        rows = [self.heading("Track", right)]
+        rows = [self.heading("Chapters", right)]
         if a.task_started_ms is not None:
             rows.append(self.line())
         rows.append(self.blank())
@@ -1734,10 +2095,16 @@ class _Painter:
             else:
                 open_ones = [n for n, chapter in enumerate(a.chapters) if chapter.open]
                 shown = f"chapter:{open_ones[-1]}" if open_ones else None
+                if shown == v.folded_chapter:
+                    shown = None
         for number, chapter in enumerate(a.chapters):
             rows.append(self.chapter_row(number, chapter, longest))
             if f"chapter:{number}" == shown:
-                rows += [self.step_row(step) for step in chapter.lines]
+                steps = chapter.expanded_steps(a.timeline) if v.opened == shown else chapter.lines
+                if steps:
+                    rows += [self.step_row(step) for step in steps]
+                elif v.opened == shown:
+                    rows.append(self.row([(DIM, "    No recorded steps")]))
         if v.filter:
             keep = _KEEPS[FILTERS[v.filter]]
             steps = [self.step_row(step) for step in a.steps if keep(step)]
@@ -1755,7 +2122,7 @@ class _Painter:
                     mark, words = _unmark(item)
                     lead = [(FAILED, self.m["failed"]), ("", " ")] if mark == "✗" else []
                     rest.append(self.row([("", "  "), *lead, *self.words(words)]))
-        if a.plan:
+        if a.plan and not v.work:
             count = f"{a.plan_done} of {len(a.plan)} done"
             rest.append(self.summary("Plan", count, self.opens("row:plan"), 12))
             if v.opened == "row:plan":
@@ -1803,8 +2170,9 @@ class _Painter:
         title = _cut(self.say(chapter.title), CHAPTER_TITLE - 1)
         title += " " * (CHAPTER_TITLE - get_cwidth(title))
         key = f"chapter:{number}"
+        verb = "close" if self.view.opened == key else "open"
         choice = self.choice(
-            key, ("open", key), "open", "chapter", chapter.step_ids, self.say(chapter.title)
+            key, ("open", key), verb, "chapter", chapter.step_ids, self.say(chapter.title)
         )
         left = [(style, glyph), ("", " "), ("", title), (DIM, m["heavy"] * cells)]
         return self.row(left, [(DIM, took(chapter.duration_ms))], choice=choice, lead=True)
@@ -1812,7 +2180,12 @@ class _Painter:
     def step_row(self, step) -> _Row:
         """A step: its time, its sentence and what it took; Enter goes to it."""
         ident = step.step_ids[0] if step.step_ids else str(step.at_ms)
-        text = self.words(step.text)
+        label = step.text
+        if step.timeline_key and step.kind in ("read", "edit") and "/" in label:
+            room = self.inner - 13 - get_cwidth(step.right)
+            if get_cwidth(label) > room:
+                label = _path_caption(label, "", room)
+        text = self.words(label)
         if step.mark == "failed" and "✗" not in step.text:
             text.append((FAILED, " " + self.m["failed"]))
         about = f"{clock(step.at_ms)}, {_clean(step.text)}"
@@ -1896,59 +2269,141 @@ class _Painter:
                 rows.append(self.row([("", "  if no "), *self.words(a.line.if_no)]))
         return rows
 
+    def rule_builder(self, draft):
+        v, spec = self.view, draft.spec
+        rows = [self.heading("Create custom rule"), self.blank()]
+        if draft.choosing:
+            rows += [self.row([(DIM, "When")]), self.blank()]
+            for item in custom_rules.CONDITIONS:
+                choice = self.choice("type:" + item.key, ("builder", "choose", item.key), "choose")
+                rows.append(self.row([("", item.label)], choice=choice, lead=True))
+            return rows
+        if draft.editing:
+            label = spec.target if draft.editing == "target" else spec.unit
+            rows.append(self.heading(label))
+            if label in ("File", "Folder"):
+                rows.append(self.row([(DIM, "Exact path from the workspace root")]))
+            elif draft.editing == "amount":
+                rows.append(self.row([(DIM, f"Whole number from 1 to {spec.maximum}")]))
+            else:
+                rows.append(self.row([(DIM, "Match the full text")]))
+            room = max(1, self.inner - 2)
+            before = fit_text(v.search_query[: v.search_cursor], room - 1, keep_end=True)
+            after = fit_text(v.search_query[v.search_cursor :], room - get_cwidth(before))
+            field = self.row([(ACCENT, "> "), ("", before + after)])
+            field.cursor = min(self.inner - 1, 2 + get_cwidth(before))
+            return [*rows, self.blank(), field]
+
+        def entry(key, label, value, verb="edit"):
+            choice = self.choice("build:" + key, ("builder", key), verb)
+            rows.append(self.row([(DIM, label)]))
+            lines = _wrap(self.say(value), max(1, self.inner - 4), 5)
+            rows.append(self.row([("", lines[0])], choice=choice, lead=True))
+            rows.extend(self.row([("", "  " + line)]) for line in lines[1:])
+            rows.append(self.blank())
+
+        entry("when", "When", spec.label, "choose")
+        if spec.target:
+            entry("target", spec.target, draft.target or "Enter " + spec.target.lower())
+        if spec.unit:
+            entry("amount", spec.unit, draft.amount or "Enter a number")
+        action = "Pause the agent" if draft.effect == "hold" else "Notify me"
+        if spec.pause and spec.notify:
+            entry("effect", "Action", action, "switch")
+        else:
+            rows += [self.row([(DIM, "Action")]), self.row([("", "  " + action)]), self.blank()]
+        if spec.hint:
+            rows.extend(self.row([(DIM, text)]) for text in _wrap(spec.hint, self.inner, 3))
+        if draft.effect == "tell" and spec.notify != "limit":
+            rows.append(self.row([(DIM, "Watch lasts until the session closes.")]))
+        if draft.error:
+            rows.extend(self.row([(AMBER, part)]) for part in _wrap(draft.error, self.inner, 3))
+        rows.append(
+            self.row(
+                [(ACCENT, "Save rule")],
+                choice=self.choice("build:save", ("builder", "save"), "save"),
+            )
+        )
+        rows.append(
+            self.row([("", "Cancel")], choice=self.choice("build:cancel", ("escape",), "cancel"))
+        )
+        return rows
+
     def rules(self) -> list:
         a, v = self.a, self.view
-        count = len(a.rules)
-        rows = [self.heading("Rules", f"{count} set" if count else "none set"), self.blank()]
-        groups = (
-            ("Stops", [r for r in a.rules if r.action == "hold" and "budget" not in r.kind]),
-            ("Limits", [r for r in a.rules if r.action == "hold" and "budget" in r.kind]),
-            ("Watches", [r for r in a.rules if r.action == "tell"]),
-            ("Notes", [r for r in a.rules if r.action == "note"]),
-        )
-        for name, items in groups:
+        if v.rule_draft:
+            return self.rule_builder(v.rule_draft)
+        if (v.opened or "").startswith("remove:"):
+            item = next((r for r in a.rules if "remove:" + r.id == v.opened), None)
+            if item is not None:
+                rows = [self.heading("Remove this rule?"), self.blank()]
+                rows += [
+                    self.row([("", line)]) for line in _wrap(self.say(item.display), self.inner, 6)
+                ]
+                if a.hold and a.hold.state == "held" and a.hold.rule_id == item.id:
+                    rows.append(self.row([(DIM, "The task will stay paused.")]))
+                keep = self.choice("keep-rule", ("escape",), "keep")
+                remove = self.choice("remove-rule", ("remove-rule", item.id, item.kind), "remove")
+                return [
+                    *rows,
+                    self.blank(),
+                    self.row([("", "Keep")], choice=keep, lead=True),
+                    self.row([("", "Remove")], choice=remove, lead=True),
+                ]
+        title = "Stops and watches" if v.work else "Rules"
+        active = sum(rule.on for rule in a.rules)
+        count = f"{active} on" if a.rules else "none set"
+        if active < len(a.rules):
+            count += f" · {len(a.rules) - active} off"
+        rows = [self.heading(title, count), self.blank()]
+        for name in ("Stop points", "Limits", "Watches", "Notes"):
+            items = [r for r in a.rules if r.group == name]
             if items:
-                rows += [self.row([(DIM, name)]), *map(self.rule_row, items), self.blank()]
+                label = {
+                    "Stop points": "Stop points · pause the task",
+                    "Watches": "Watches · notify only",
+                }.get(name, name)
+                rows.append(self.row([(DIM, label)]))
+                for item in items:
+                    rows.extend(self.rule_rows(item))
+                rows.append(self.blank())
         rows.append(
             self.row([("", "Add a stop point")], choice=self.choice("add", ("add",), "add"))
         )
-        fence = self.row(
-            [("", "Fence  "), (DIM, self.say(a.reach.fence) or "not set")],
-            choice=self.opens("row:fence"),
+        if not a.rules:
+            rows.append(self.row([(DIM, "  Pause on an action or set a fence.")]))
+        rows.append(
+            self.row(
+                [("", "Create custom rule")],
+                choice=self.choice("custom", ("builder", "new"), "create"),
+            )
         )
-        rows.append(fence)
-        if v.opened == "row:fence":
-            rows += self.ladder()
+        if a.reach.rungs:
+            rows.append(self.row([("", "Actions by scope")], choice=self.opens("row:fence")))
+            if v.opened == "row:fence":
+                rows += self.ladder()
         return rows
 
-    def rule_row(self, rule) -> _Row:
+    def rule_rows(self, rule) -> list:
         style = "" if rule.on else DIM
-        left = [(style, self.m["watch"] + " ")] if rule.action == "tell" else []
-        left.append((style, self.say(rule.words) or f"{rule.kind} {rule.subject}".strip()))
-        right = []
-        usage = self.usage(rule)
+        watch = rule.kind == "watch"
+        label = self.say(rule.display) or f"{rule.kind} {rule.subject}".strip()
+        if watch:
+            label = self.m["watch"] + " " + label
+        usage = rule.usage(self.a.budgets)
+        status = "On" if rule.on else "Off"
+        action = "ask-remove" if watch else "rule"
+        word = "remove" if watch else "turn off" if rule.on else "turn on"
+        choice = self.choice(f"rule:{rule.id}", (action, rule.id), word, "rule")
+        lines = _wrap(label, max(1, self.inner - len(status) - 5), 3)
+        rows = [self.row([(style, lines[0])], [(DIM, status)], choice=choice, lead=True)]
+        rows.extend(self.row([(style, "  " + line)]) for line in lines[1:])
         if usage:
-            right.append((DIM, usage))
-        if not rule.on:
-            right.append((DIM, "off"))
-        if rule.action == "tell":
-            choice = self.choice(f"rule:{rule.id}", ("unwatch", rule.id), "stop watching", "rule")
-        else:
-            word = "turn off" if rule.on else "turn on"
-            choice = self.choice(f"rule:{rule.id}", ("rule", rule.id), word, "rule")
-        return self.row(left, right, choice=choice, lead=True)
-
-    def usage(self, rule) -> str:
-        """A limit's use so far, from the model's budgets."""
-        kind = rule.kind.removeprefix("budget_")
-        budget = next((each for each in self.a.budgets if each.kind == kind), None)
-        if budget is None or not rule.kind.startswith("budget"):
-            return ""
-        if kind == "time":
-            return f"{clock(budget.used)} of {clock(budget.limit)}"
-        if kind == "context":
-            return f"{budget.used}% of {budget.limit}%"
-        return f"{budget.used} of {budget.limit}"
+            rows.append(self.row([(DIM, "  " + usage)]))
+        hold = self.a.hold
+        if hold and hold.state == "held" and hold.rule_id == rule.id:
+            rows.append(self.row([(AMBER, "  Task paused here")]))
+        return rows
 
     def ladder(self) -> list:
         """The fence's ladder, widest first: each reach class, its marks and steps."""
@@ -1961,122 +2416,179 @@ class _Painter:
             rows.append(self.row([("", "  " + name.ljust(11)), ("", self.say(found))], right))
         return rows
 
-    def agent(self) -> list:
-        v, rows = self.view, [self.heading("Agent"), self.blank()]
-        items = v.facts if v.facts is not None else self.known_facts()
-        for label, words, more in items[:8]:
-            key = f"agent:{label}"
-            if more:
-                choice = self.opens(key)
-            else:
-                choice = self.choice(key, ("say", AGENT_HINTS.get(label, "")), "", "agent")
-            rows.append(self.summary(label, words, choice, 10))
-            if more and v.opened == key:
-                rows += [self.row([("", "  " + self.say(item))]) for item in more]
-        return rows
+    @cached_property
+    def prompts(self):
+        tasks = (*self.a.earlier, self.a) if self.a.task_started_ms is not None else self.a.earlier
+        return [
+            (n, part) for n, task in enumerate(tasks) for part in range(len(task.followups) + 1)
+        ]
 
-    def known_facts(self) -> tuple:
-        """The Agent page's rows from what the snapshot knows, until the runtime says."""
-        footer = self.a.footer
-        calls = plural(footer.model_calls, "call")
-        model = f"{footer.model} · {calls}" if footer.model else calls
-        if footer.context_used is not None and footer.context_window:
-            context = f"{_short(footer.context_used)} of {_short(footer.context_window)} tokens"
-            if footer.context_percent is not None:
-                context += f" ({footer.context_percent}%)"
-        elif footer.context_percent is not None:
-            context = f"{footer.context_percent}%"
+    def task_heading(self, number, *, expanded=False, choosing=False):
+        """A prompt is the parent of its steps. The ordinal distinguishes repeated prompts."""
+        a = self.a
+        n, part = self.prompts[number]
+        latest = n == len(a.earlier)
+        task = a if latest else a.earlier[n]
+        title = self.say(task.followups[part - 1][1] if part else task.title) or "Untitled request"
+        duration = a.elapsed_ms if latest else task.duration_ms
+        live = latest and a.task_ended_ms is None
+        if latest:
+            outcome = "failed" if a.now.mark == "failed" else a.now.level
         else:
-            context = "nothing yet"
-        works = " · ".join(part for part in (footer.mode, footer.permissions) if part)
-        return (("Model", model, ()), ("Works as", works, ()), ("Context", context, ()))
+            outcome = task.outcome
+        style, mark = {
+            "done": (PASSED, self.m["passed"]),
+            "failed": (FAILED, self.m["failed"]),
+            "stopped": (AMBER, "Stopped"),
+        }.get(outcome, (DIM, ""))
+        if live:
+            style, mark = ACCENT, "Live"
+        right = (
+            []
+            if expanded and latest
+            else [(style, mark + " " if mark else ""), (DIM, clock(duration))]
+        )
+        arrow = ("v" if expanded else ">") if self.plain else ("▾" if expanded else "▸")
+        left = [
+            (ACCENT if expanded else DIM, f"{arrow} {number + 1}  "),
+            (TITLE if expanded else "", title),
+        ]
+        key = "session:current" if latest else f"past:{n}"
+        action = ("current-timeline",) if latest else ("past", n)
+        if task.followups:
+            # Task-level duration and outcome don't describe an individual prompt.
+            right = (
+                [(ACCENT, "Live")] if live and not expanded and part == len(task.followups) else []
+            )
+            key = f"prompt:{n}:{part}"
+            action = ("current-timeline", part) if latest else ("past", n, part)
+        if choosing:
+            choice = self.choice(key, action, "expand", "task")
+            return self.row(left, right, choice=choice, lead=True, chevron=False)
+        if expanded:
+            action = ("history",)
+        return self.row(left, right, words=[(0, self.inner, action, "T")])
 
-    def session(self) -> list:
-        a, v, m = self.a, self.view, self.m
-        started = a.task_started_ms is not None
-        count = len(a.earlier) + started
-        total = sum(task.duration_ms for task in a.earlier) + (a.elapsed_ms if started else 0)
-        right = f"{plural(count, 'task')} · {clock(total)}" if count else "no tasks yet"
-        rows = [self.heading("Session", right), self.blank()]
-        if v.graph_available:
-            link = self.choice("index:timelines", ("page", "timelines"), "open", "index")
-            rows.append(self.row([(DIM, "g  "), ("", "Timelines")], choice=link))
-        marks = {"done": (PASSED, m["passed"]), "failed": (FAILED, m["failed"])}
-        titles = [task.title for task in a.earlier]
-        if started:
-            titles.append(a.title or a.now.headline)
-        first: dict[str, int] = {}
-        for index, title in enumerate(titles):
-            if title and title in first:
-                earlier = first[title]
-                titles[earlier] = f"Task {earlier + 1} · {title}"
-                # The stored title is the first line, so two matching titles can
-                # still be separate requests with different text or attachments.
-                titles[index] = f"Task {index + 1} · same title as {earlier + 1}"
-            else:
-                first[title] = index
-        for n, task in enumerate(a.earlier):
-            choice = None
-            if task.timeline:
-                choice = self.choice(f"past:{n}", ("past", n), "fold" if v.past == n else "steps")
-            rows.append(self.task_row(marks.get(task.outcome, (DIM, "·")), titles[n], task, choice))
-        if started:
-            level = a.now.level
-            if level == "done":
-                mark = marks["failed"] if a.now.mark == "failed" else marks["done"]
-            elif level == "stopped":
-                mark = (DIM, "·")
-            else:
-                mark = (ACCENT, m["active"])
-            current = (
-                self.choice("session:current", ("current-timeline",), "steps")
-                if a.timeline
-                else None
-            )
-            rows.append(self.task_row(mark, titles[-1], None, current))
-        sections = []
-        scores = a.scores
-        if scores.you_checked or scores.steps_checked:
-            words = (
-                f"you {scores.you_right} of {scores.you_checked}"
-                f" · steps {scores.steps_right} of {scores.steps_checked}"
-            )
-            section = [self.summary("Guesses", words, self.opens("row:scores"), 9)]
-            if v.opened == "row:scores":
-                you = f"{scores.you_right} of {scores.you_checked}"
-                steps = f"{scores.steps_right} of {scores.steps_checked}"
-                section += [
-                    self.row([("", f"  When you'd be needed  right {you}")]),
-                    self.row([("", "  the last: "), *self.words(scores.last)]),
-                    self.row([("", f"  Next step guessed     {steps} times")]),
-                ]
-            sections.append(section)
-        if started:
-            export = self.choice("export", ("export",), "export", "export")
-            sections.append([self.row([("", "Export this task")], choice=export)])
-        for section in sections:
-            rows += [self.blank(), *section]
+    def prompt_reader(self):
+        text = self.view.reader[2]
+        rows = []
+        for line in text.split("\n"):
+            cleaned = self.say(line, preserve=True)
+            for parts in wrap_fragments([("", cleaned)], self.inner, hang=0, min_width=1):
+                choice = self.choice(f"prompt-line:{len(rows)}", ("escape",), "", "detail")
+                rows.append(self.row(parts, choice=choice, chevron=False))
         return rows
 
-    def task_row(self, mark, title, task, choice=None) -> _Row:
-        duration = task.duration_ms if task is not None else self.a.elapsed_ms
-        left = [mark, ("", " "), ("", self.say(title))]
-        return self.row(left, [(DIM, took(duration))], choice=choice)
+    def folded_tasks(self):
+        count = len(self.prompts)
+        rows = [self.task_heading(n, choosing=True) for n in range(count)]
+        if self.a.task_started_ms is not None:
+            export = self.choice("export", ("export",), "export", "export")
+            rows += [self.blank(), self.row([("", "Export latest task")], choice=export)]
+        return rows
+
+    def task_window(self, room):
+        """Keep the expanded prompt visible, with its neighbours around its step list."""
+        if not self.view.work or self.a.task_started_ms is None or room < 4:
+            return self.timeline_window(room)
+        latest = len(self.prompts) - 1
+        n = self.view.past if self.archive else len(self.a.earlier)
+        active = self.prompts.index((n, self.view.prompt_number(self.archive or self.a)))
+        # Bound the number of headings so a long session still leaves room to work.
+        slots = min(6, max(1, room - 5))
+        first = max(0, min(active - (slots - 1) // 2, latest + 1 - slots))
+        last = min(latest + 1, first + slots)
+        before = [self.task_heading(n, expanded=n == active) for n in range(first, active + 1)]
+        after = [self.task_heading(n) for n in range(active + 1, last)]
+        if first or last <= latest:
+            label = f"All {latest + 1} prompts"
+            before.insert(
+                0, self.row([(ACCENT, label)], words=[(0, self.inner, ("history",), "T")])
+            )
+        steps, top = self.timeline_window(room - len(after), prompts=before)
+        if after and len(steps) + len(after) < room:
+            steps.append(self.blank())
+        return [*steps, *after], top
 
     def chooser(self) -> list:
         v = self.view
-        rows = [self.row([(DIM, "Tell me when" if v.watching else "Hold the task")]), self.blank()]
-        for number, (words, _kind, _subject, _value) in enumerate(v.chooser):
+        rows, previous = [], ""
+        for number, (words, kind, _subject, _value) in enumerate(v.chooser):
+            group = option_heading(kind)
+            if group != previous:
+                if rows:
+                    rows.append(self.blank())
+                rows += [self.row([(DIM, group)]), self.blank()]
+                previous = group
             choice = self.choice(f"pick:{number}", ("pick", number), "add", "pick")
             rows.append(self.row([("", self.say(words))], choice=choice, lead=True))
         return rows
 
     # ------------------------------------------------------------ the bottom
 
+    def width_shortcut(self):
+        v = self.view
+        if v.field is not None or v.search_editing:
+            return "Click"
+        if v.browsing:
+            return "w"
+        # Focusing a tab that was wide restores its width by itself.
+        return "F3" if v.width_tab in v.wide_tabs else "F3 then w"
+
+    def width_hint(self):
+        if not self.view.work or self.view.work.panel.columns() <= PANEL_COLUMNS + 1:
+            return None
+        wide = self.width > PANEL_COLUMNS
+        label = "Narrow" if wide else "Widen"
+        key = self.width_shortcut()
+        start = self.inner - len(key) - 1 - len(label)
+        if start < 0:
+            return None
+        words = [(start, self.inner, ("panel-width", not wide), key)]
+        left = []
+        if (
+            self.overview
+            and self.view.browsing
+            and not self.view.search_editing
+            and self.view.field is None
+            and not self.view.confirming
+            and start >= len("t Watch") + 2
+            and any(self.view.work.panel._call_of(self.chosen, watching=True)[1:])
+        ):
+            left = [(DIM, "t "), (ACCENT, "Watch")]
+            words.append((0, len("t Watch"), ("watch",), "t"))
+        if (
+            (self.overview or self.archive)
+            and self.a.task_started_ms is not None
+            and not self.view.confirming
+            and key != "Click"
+        ):
+            shortcut = "Shift+P " if self.view.browsing else ""
+            gap = "   " if left else ""
+            offset = _cells(left) + len(gap)
+            # Keep the full prompt shortcut readable on the standard 42-column panel.
+            if key == "w" and start - offset >= len("T Prompts   Shift+P Full prompt  "):
+                left.extend([("", gap), (DIM, "T "), (ACCENT, "Prompts")])
+                words.append((offset, offset + len("T Prompts"), ("history",), "T"))
+                gap = "   "
+                offset = _cells(left) + len(gap)
+            available = start - offset - len(shortcut) - 2
+            caption = "Full prompt" if available >= len("Full prompt") else "Full"
+            if available >= len(caption):
+                left.extend([("", gap), (DIM, shortcut), (ACCENT, caption)])
+                words.append(
+                    (offset, offset + len(shortcut + caption), ("full-prompt",), "Shift+P")
+                )
+        return self.row(left, right=[(DIM, key + " "), (ACCENT, label)], words=words)
+
     def keys(self) -> _Row:
         v, m = self.view, self.m
         updown = m["up"] + m["down"]
-        if v.field is not None:
+        if v.field is not None and not v.browsing:
+            pairs = [("F3", "edit note", ("browse",))]
+        elif v.note_pending is not None:
+            pairs = [("Sending…", "", None), ("Esc", "close", ("escape",))]
+        elif v.field is not None:
             pairs = [("Enter", "send", ("send",)), ("Esc", "drop", ("escape",))]
         elif v.confirming:
             pairs = [
@@ -2084,7 +2596,9 @@ class _Painter:
                 (updown, "choose", None),
                 ("Enter", self.chosen.enter if self.chosen else "select", ("activate",)),
             ]
-        elif (self.overview or self.archive is not None) and v.search_editing:
+        elif v.search_editing and (
+            self.overview or self.archive is not None or v.page == "changes"
+        ):
             pairs = [("Enter", "results", ("search-done",)), ("Esc", "clear", ("search-clear",))]
         elif not v.browsing:
             pairs = [
@@ -2100,6 +2614,28 @@ class _Painter:
                 (updown, "", None),
                 ("Enter", "add", ("activate",)),
             ]
+        elif v.rule_draft:
+            if v.rule_draft.editing:
+                pairs = [("Enter", "apply", ("search-done",)), ("Esc", "cancel", ("escape",))]
+            else:
+                pairs = [
+                    ("Esc", "back", ("escape",)),
+                    (updown, "", None),
+                    ("Enter", self.chosen.enter if self.chosen else "select", ("activate",)),
+                ]
+        elif v.page == "rules" and self.chosen and self.chosen.kind == "rule":
+            pairs = [("Enter", self.chosen.enter, ("activate",))]
+            if self.chosen.action[0] == "rule":
+                pairs.append(("d", "remove", ("ask-remove", self.chosen.action[1])))
+            pairs.append(("Esc", "back", ("escape",)))
+        elif v.page in WORK_PAGES:
+            pairs = [("Esc", "back", ("escape",)), (updown, "", None)]
+            if self.chosen:
+                pairs.append(("Enter", self.chosen.enter, ("activate",)))
+            if v.page == "changes":
+                pairs.append(("/", "find", ("search",)))
+            if not self.chosen or self.chosen.key != "refresh":
+                pairs.append(("r", "refresh", ("work", "read")))
         elif v.page is None and self.a.now.level == "held" and self.chosen is None:
             pairs = [
                 ("h", "go on", ("resume",)),
@@ -2124,18 +2660,20 @@ class _Painter:
         page, kind = self.view.page, chosen.kind if chosen is not None else ""
         if page is None:
             return [("h", "hold", ("hold",))]
+        if self.archive is not None:
+            return []
         if page == "track" and kind == "step":
             return [
                 ("p", "stop", ("stop",)),
                 ("m", "note", ("note",)),
-                ("w", "watch", ("watch",)),
+                ("t", "watch", ("watch",)),
                 ("b", "back", ("back",)),
             ]
         if page == "track" and kind == "chapter":
-            return [("p", "stop", ("stop",)), ("m", "note", ("note",)), ("w", "watch", ("watch",))]
-        if page == "track":
+            return [("p", "stop", ("stop",)), ("m", "note", ("note",)), ("t", "watch", ("watch",))]
+        if page == "track" and self.view.opened != "history":
             return [("v", "show", ("filter",))]
-        if page == "rules":
+        if page == "rules" and not (self.view.opened or "").startswith("remove:"):
             return [("p", "stop", ("stop",))]
         return []
 
@@ -2180,15 +2718,18 @@ class _Painter:
             ("graph-start", selected.id),
         )
         more = ("m", "Less" if view.graph_more else "More", ("graph-more",))
-        steps = ("v", "Steps", ("graph-steps", selected.id))
+        activity = ("v", "Checkpoint activity", ("graph-steps", selected.id))
         if compact:
             actions = [start, more] + ([save] if can_save else [])
             rows = [self.key_row(actions)]
         else:
-            rows = [
-                self.key_row([start, steps]),
-                self.key_row(([save] if can_save else []) + [more]),
-            ]
+            if self.inner < len("t Start agent here · v Checkpoint activity"):
+                start = ("t", "Start agent", start[2])
+            if self.inner >= len("t Start agent · v Checkpoint activity"):
+                rows = [self.key_row([start, activity])]
+            else:
+                rows = [self.key_row([start]), self.key_row([activity])]
+            rows.append(self.key_row(([save] if can_save else []) + [more]))
         if selected.parent in view.graph.nodes:
             label = "Changes since parent" if self.inner >= 22 else "Parent diff"
             if height < 10 and self.inner < len("d Changes since parent · p Parent"):
@@ -2199,21 +2740,22 @@ class _Painter:
                 actions.append(("p", "Parent", ("graph-parent", selected.parent, selected.id)))
             rows.append(self.key_row(actions))
         if view.graph_more:
+            short = self.inner < len("f Create branch · r Create & switch")
             extra = [
                 (
                     "f",
-                    "Create" if self.inner < 33 else "Create branch",
+                    "Create" if short else "Create branch",
                     ("graph-fork", selected.id, False),
                 ),
                 (
                     "r",
-                    "Open copy" if self.inner < 33 else "Open new branch",
+                    "New & switch" if short else "Create & switch",
                     ("graph-fork", selected.id, True),
                 ),
             ]
-            if compact:
-                extra.append(steps)
             rows.append(self.key_row(extra))
+            if compact:
+                rows.append(self.key_row([activity]))
             if height >= 11:
                 rows.append(self.row([(DIM, "Both keep your current branch.")]))
         return rows
@@ -2272,10 +2814,10 @@ class _Painter:
         index = next((i for i, c in enumerate(self.choices) if c.key == view.chosen), 0)
         top, footer = [], []
         if height >= 2:
-            back = "Esc Back" if self.inner >= 21 else "Esc"
+            back = "Esc Back" if self.inner >= len("Checkpoint activity Esc Back") else "Esc"
             top.append(
                 self.row(
-                    [(TITLE, "Checkpoint steps")],
+                    [(TITLE, "Checkpoint activity")],
                     [(ACCENT, back)],
                     words=[(self.inner - len(back), self.inner, ("escape",), "Esc")],
                 )
@@ -2347,7 +2889,7 @@ class _Painter:
             label = f"{key} {other}"
             if len(label) > room:
                 label = other if len(other) <= room else key
-            prefix = "Timelines  " if len("Timelines  " + label) <= room else ""
+            prefix = "Timelines  " if not v.work and len("Timelines  " + label) <= room else ""
             if picking:
                 left = [(DIM, prefix), (ACCENT, label)]
                 right = [(TITLE, fit_text(active, max(0, self.inner - len(label) - 1)))]
@@ -2356,6 +2898,12 @@ class _Painter:
                 left = [(DIM, prefix), (TITLE, active)]
                 right = [(ACCENT, label)]
                 targets = [(self.inner - len(label), self.inner, ("graph-heads", "*"), key)]
+                if graph and graph.has_activity and not finding:
+                    detail = "e Summary" if v.graph_all else "e All"
+                    if len(active) + len(detail) + len(label) + 3 <= self.inner:
+                        start = len(active) + 2
+                        left = [(TITLE, active), (ACCENT, "  " + detail)]
+                        targets.append((start, start + len(detail), ("graph-detail",), "e"))
             top_rows.append(self.row(left, right, words=targets))
         if finding:
             top_rows.append(self.search_row(checkpoints=True))
@@ -2621,9 +3169,11 @@ class _Painter:
             return v.comparison.frame(self, height)
         reviewing = self.overview and (not v.follow or v.search_editing or bool(v.search_query))
         header_keep = 0 if v.search_editing and height <= 2 else NEVER
-        blocks = [_Block([self.header()], header_keep, gap=1)]
+        blocks = [_Block([self.header()], header_keep, gap=3 if v.work else 1)]
+        if v.work and v.page in PAGES and not v.chooser:
+            blocks = []
         if self.overview and a.task_started_ms is not None:
-            if a.plan and not reviewing:
+            if a.plan and not reviewing and not v.work:
                 blocks.append(_Block([self.progress()], 6))
             if a.now.level in ("needs_you", "held"):
                 context = self.context_rows()
@@ -2638,27 +3188,61 @@ class _Painter:
                 context = self.context_rows()
                 if context:
                     blocks.append(_Block(context, 5, gap=2))
+            if v.work and a.plan and not reviewing:
+                plan_rows = [self.progress()]
+                current = next((step.text for step in a.plan if step.status == "in_progress"), "")
+                if current:
+                    plan_rows.append(self.row([(DIM, self.say(current))]))
+                blocks.append(_Block(plan_rows, 6, gap=3))
         if v.chooser:
+            if v.work and v.page is None:
+                blocks.append(_Block([self.steps_toolbar()], 9, gap=2))
             blocks.append(_Block(self.chooser(), 3, gap=2, page=True))
         elif self.archive is not None:
             title = self.say(self.archive.title)
-            if title:
+            if title and not v.work:
                 blocks.append(_Block([self.row([(DIM, title)])], 6))
-            self.prepare_timeline(self.archive.timeline)
+            self.prepare_timeline(v.prompt_steps(self.archive))
             blocks.append(_Block([], 1, gap=3, page=True, timeline=True))
+        elif v.page in WORK_PAGES:
+            if v.page == "changes" and (v.search_editing or v.search_query):
+                blocks.append(_Block([self.search_row(files=True)], NEVER))
+            blocks.append(_Block(work_rows(self), 3, gap=2, page=True))
         elif v.page in PAGES:
+            if v.work and v.page == "track" and v.opened == "history":
+                blocks.append(_Block([self.steps_toolbar()], 9, gap=2))
+            if v.page == "prompt_reader":
+                back = "Back"
+                blocks.append(
+                    _Block(
+                        [
+                            self.row(
+                                [(TITLE, "Full prompt")],
+                                [(ACCENT, back)],
+                                words=[(self.inner - len(back), self.inner, ("escape",), "Esc")],
+                            )
+                        ],
+                        6,
+                        gap=2,
+                    )
+                )
             blocks.append(_Block(getattr(self, v.page)(), 3, gap=2, page=True))
         else:
             if not reviewing:
                 blocks += [_Block(rows, keep, gap=2) for rows, keep in self.matters()]
             if a.timeline or v.search_editing or v.search_query:
-                self.prepare_timeline(a.timeline)
+                self.prepare_timeline(v.prompt_steps(a))
                 blocks.append(_Block([], 1, gap=3, page=True, timeline=True))
-                blocks.append(_Block([self.page_links()], 8, gap=3, bottom=True))
+                if not v.work:
+                    blocks.append(_Block([self.page_links()], 8, gap=3, bottom=True))
             else:
-                blocks.append(_Block([self.row([(DIM, "No steps yet")])], 3, gap=2))
-                blocks.append(_Block(self.index(), 5, gap=2, bottom=True))
-        gap = 2
+                idle = self.row([(DIM, "No steps yet")])
+                if v.work:
+                    blocks.append(_Block([self.steps_toolbar()], 9, gap=2))
+                blocks.append(_Block([idle], 3, gap=2))
+                if not v.work:
+                    blocks.append(_Block(self.index(), 5, gap=2, bottom=True))
+        gap = 3 if v.work else 2
         if v.said and self.now < v.said_until:
             blocks.append(_Block([self.row([(DIM, self.say(v.said))])], 8, gap=2, bottom=True))
             gap = None
@@ -2677,6 +3261,8 @@ class _Painter:
             gap = None
         self.choices = self.block_choices(blocks)
         self.chosen = next((each for each in self.choices if each.key == v.chosen), None)
+        if v.tab == "activity" and height >= 9 and (hint := self.width_hint()):
+            blocks.append(_Block([hint], 8, gap=2, bottom=True))
         keys_keep = 0 if v.search_editing and height == 1 else NEVER
         blocks.append(_Block([self.keys()], keys_keep, gap=gap, bottom=True))
         blocks.append(_Block([self.blank()], 1, bottom=True))
@@ -2701,9 +3287,14 @@ class _Painter:
         if page and page.timeline:
             search = self.view.search_editing or bool(self.view.search_query)
             length = max(1, len(self.events)) + 1 + int(search)
+            if self.view.work and self.a.task_started_ms is not None:
+                length += min(7, len(self.prompts))
             if self.listing.last_failure is not None and not self.view.search_editing:
                 length += 1
             least = max(5, min(20, (height * 3 + 4) // 5))
+            if self.view.work and height >= 18:
+                # Keep section gaps on shorter screens while leaving room for history.
+                least = min(least, max(8, height // 2 - 2))
             if self.archive is not None or not self.view.follow or search:
                 wait_rows = (
                     0 if self.archive else {"held": 2, "needs_you": 1}.get(self.a.now.level, 0)
@@ -2739,7 +3330,7 @@ class _Painter:
             if block.gap is not None:
                 place.append(self.blank())
             if block.timeline:
-                shown, top = self.timeline_window(room)
+                shown, top = self.task_window(room)
                 place += shown
             elif block.page:
                 shown, top = self.window(block.rows, room)
@@ -2759,6 +3350,20 @@ class _Painter:
         if room <= 0:
             return [], 0
         if count <= room:
+            # Space out complete entries only when the entire list still fits.
+            if self.view.page in WORK_PAGES and count < room:
+                starts = [
+                    i
+                    for i, row in enumerate(rows)
+                    if i
+                    and row.choice
+                    and row.choice.key.startswith(("plan:", "job:", "file:"))
+                    and row.choice.kind in {"row", "file"}
+                ]
+                if starts and count + len(starts) <= room:
+                    rows = rows.copy()
+                    for i in reversed(starts):
+                        rows.insert(i, self.blank())
             return rows, 0
         top = max(0, min(self.view.top, count - room))
         chosen = next(
@@ -2766,6 +3371,13 @@ class _Painter:
             None,
         )
         if chosen is not None and room >= 3:
+            # Leave space for the first step when expanding a chapter near the bottom.
+            if (
+                room >= 4
+                and self.view.opened == self.view.chosen
+                and rows[chosen].choice.kind == "chapter"
+            ):
+                top = max(top, min(count - room, chosen - room + 3))
             for _ in range(2):
                 first = top + (top > 0)
                 last = top + room - 1 - (top + room < count)
@@ -2783,18 +3395,20 @@ class _Painter:
 
     def render(self, rows: list, top: int) -> Drawn:
         out, targets, cursor = [], [], None
-        margin = ("", " " * self.margin)
         for y, row in enumerate(rows):
+            inset = self.margin if row.margin is None else row.margin
+            margin = ("", " " * inset)
             out.append([margin, *row.parts, margin])
-            if row.choice is not None and self.width > self.margin * 2:
+            if row.choice is not None and self.width > inset * 2:
                 action = ("press", row.choice.key, row.choice.action)
-                end = self.width - self.margin
-                targets.append(Target(y, self.margin, end, action, "Enter", row.choice.enter))
+                targets.append(
+                    Target(y, inset, self.width - inset, action, "Enter", row.choice.enter)
+                )
             for start, end, action, key in row.words:
-                if self.margin + start < self.width:
-                    targets.append(Target(y, self.margin + start, self.margin + end, action, key))
+                if inset + start < self.width:
+                    targets.append(Target(y, inset + start, inset + end, action, key))
             if row.cursor is not None:
-                cursor = (self.margin + row.cursor, y)
+                cursor = (inset + row.cursor, y)
         return Drawn(out, Targets(targets), self.choices, top, cursor)
 
 
@@ -2834,48 +3448,37 @@ def _merge(parts) -> list:
 def draw(activity, width: int, height: int, now_ms: int, view: View | None = None) -> Drawn:
     """The panel's rows for ``width`` x ``height`` cells at ``now_ms``: exactly
     ``height`` rows, each ``width`` cells wide."""
-    return _Painter(activity, width, now_ms, view or View()).frame(height)
-
-
-def agent_rows(facts: dict) -> tuple:
-    """The Agent page's eight rows from controls.agent_facts()'s words and lists:
-    (label, words, items) each; a row with items opens to them."""
-
-    def word(key) -> str:
-        value = facts.get(key)
-        return str(value) if isinstance(value, (str, int)) and value != "" else ""
-
-    def items(*keys) -> tuple:
-        found = []
-        for key in keys:
-            value = facts.get(key)
-            if isinstance(value, (list, tuple)):
-                found += [str(each) for each in value]
-        return tuple(found)
-
-    calls = word("model_calls")
-    model = word("model") + (f" · {_count(int(calls), 'call', 'calls')}" if calls.isdigit() else "")
-    works = " · ".join(part for part in (word("mode"), word("permissions")) if part)
-    if word("strict") == "on":
-        works += " · strict"
-    settings = tuple(
-        f"{name}: {word(key)}"
-        for name, key in (("sandbox", "sandbox"), ("strict", "strict"), ("limits", "limits"))
-        if word(key)
-    )
-    servers = items("mcp", "language_servers")
-    mcp, language = len(items("mcp")), len(items("language_servers"))
-    skills, instructions = items("skills"), items("instructions")
-    return (
-        ("Model", model, ()),
-        ("Works as", works, settings),
-        ("Context", word("context"), ()),
-        ("Tools", word("tools"), items("tool_names")),
-        ("Servers", f"{mcp} MCP · {language} language", servers),
-        ("Skills", _count(len(skills), "skill", "skills"), skills),
-        ("Memory", word("memory"), ()),
-        ("Instructions", plural(len(instructions), "file"), instructions),
-    )
+    view = view or View()
+    painter = _Painter(activity, width, now_ms, view)
+    if view.work is None:
+        return painter.frame(height)
+    strip, ranges = tab_strip(width, height, view.tab, view.work.pixels and not painter.plain)
+    offset = len(strip)
+    if not offset:
+        return painter.frame(height)
+    targets = [
+        Target(y, start, end, ("page", key), "← →", WORK_TABS[key])
+        for y in range(offset)
+        for start, end, key in ranges
+    ]
+    if view.tab == "activity" and height >= 12:
+        # The second row belongs to Activity even while the graph is open.
+        rows = [painter.page_links()]
+        if height >= 21:
+            rows.insert(0, painter.blank())
+        nav = painter.render(rows, 0)
+        targets.extend(replace(t, row=t.row + offset) for t in nav.targets)
+        strip.extend(nav.rows)
+        offset = len(strip)
+    footer = []
+    if view.page in TIMELINES_PAGES and height >= 12 and (row := painter.width_hint()):
+        hint = painter.render([row], 0)
+        footer = hint.rows
+        targets.extend(replace(t, row=height - 1) for t in hint.targets)
+    frame = painter.frame(height - offset - len(footer))
+    targets.extend(replace(target, row=target.row + offset) for target in frame.targets)
+    cursor = (frame.cursor[0], frame.cursor[1] + offset) if frame.cursor else None
+    return Drawn(strip + frame.rows + footer, Targets(targets), frame.choices, frame.top, cursor)
 
 
 # ---------------------------------------------------------------------- the window
@@ -2888,8 +3491,6 @@ REDRAW_SECONDS = 0.25
 # An Esc within this long after an Esc left the panel is dropped: a double Esc never
 # stops the task.
 ESC_DROP_SECONDS = 1.0
-# The Agent page asks for the agent's facts at most this often while it is open.
-FACTS_SECONDS = 5.0
 GRAPH_SECONDS = 2.5
 # A call's words stay this long in the quiet row.
 SAID_MS = 6_000
@@ -2952,6 +3553,36 @@ class _TimelineListing:
     steps: tuple[TimelineStep, ...]
     entries: tuple[tuple[int, Choice], ...]
     positions: dict[str, int]
+    receipts: dict[str, list[TimelineStep]] = field(default_factory=dict)
+
+    @cached_property
+    def condensed(self):
+        selected, receipts = grouped_steps(self.steps)
+        entries = tuple(
+            (i, self.entries[self.positions["event:" + row.key]][1])
+            for i, row in enumerate(selected)
+        )
+        return _TimelineListing(
+            selected, entries, {choice.key: n for n, choice in entries}, receipts
+        )
+
+    def with_step(self, key: str):
+        """Include the event selected in Chapters without changing the Steps filter."""
+        summary = self.condensed
+        if key not in self.positions or key in summary.positions:
+            return summary
+        position = self.positions[key]
+        index = next(
+            (n for n, choice in summary.entries if self.positions[choice.key] > position),
+            len(summary.steps),
+        )
+        steps = (*summary.steps[:index], self.steps[position], *summary.steps[index:])
+        choices = [choice for _, choice in summary.entries]
+        choices.insert(index, self.entries[position][1])
+        entries = tuple(enumerate(choices))
+        return _TimelineListing(
+            steps, entries, {choice.key: n for n, choice in entries}, summary.receipts
+        )
 
     @cached_property
     def last_failure(self) -> TimelineStep | None:
@@ -3135,6 +3766,7 @@ class PanelControl(UIControl):
             id(view),
             view.page,
             view.past,
+            view.prompt,
             view.opened,
             view.graph_heads,
             view.comparison,
@@ -3213,8 +3845,14 @@ class PanelControl(UIControl):
         if self._capture is not None and self._scope() != self._capture_scope:
             return
         target = self.panel.last.targets.at(x, y) if self.panel.last else None
-        if target is not None and self.pressed == target:
+        if self.pressed != target:
+            return
+        if target is not None:
             self.panel.click(target.action)
+        elif not self.panel.owns_keyboard():
+            # The empty Steps view has few targets. A plain click anywhere inside
+            # the panel should give it the keys without activating a row.
+            self.panel.enter()
 
     def mouse_handler(self, event):
         panel, kind = self.panel, event.event_type
@@ -3305,11 +3943,10 @@ class ActivityPanel:
         self._drawn_key = None
         self._drawn_at = 0.0
         self._left_by_esc = None
-        self._facts_at = None
         self._graph_at = None
         self._before_chooser = None
         self._timeline_place = None
-        self._before_search = None
+        self._other_tab: View | None = None
         self._drawn_listing = None
         self._drawn_query = ""
         self._note_about = ""
@@ -3341,6 +3978,11 @@ class ActivityPanel:
             with contextlib.suppress(Exception):
                 self._controls.notify = None
         self._controls = controls
+        if controls is None:
+            self.view.work = None
+        elif callable(getattr(getattr(controls, "runtime", None), "inspect_async", None)):
+            self.view.work = TerminalWork(self, controls)
+            self.view.work.pixels = pixels_available() and marks() is MARKS
         self.view.graph_available = callable(getattr(controls, "timeline_graph", None))
         self.view.step_session = (
             self._session_id if callable(getattr(controls, "step_checkpoint", None)) else None
@@ -3361,15 +4003,15 @@ class ActivityPanel:
     def owns_keyboard(self) -> bool:
         return self.app.layout.has_focus(self.window) and self.may_browse()
 
-    def focused_timelines(self) -> bool:
-        return self.view.page in TIMELINES_PAGES and self.owns_keyboard()
+    def focused_wide_panel(self) -> bool:
+        return self.view.width_tab in self.view.wide_tabs and self.owns_keyboard()
 
     def panel_columns(self) -> int:
         columns = self.columns()
         available = max(1, columns - 1)
-        if self.focused_timelines():
+        if self.focused_wide_panel():
             room = available // 2 if columns >= WIDE_COLUMNS else available
-            return min(TIMELINES_MAX_COLUMNS, room)
+            return min(WIDE_PANEL_COLUMNS, room)
         return min(PANEL_COLUMNS, available)
 
     def beside(self) -> bool:
@@ -3380,7 +4022,7 @@ class ActivityPanel:
         """Shown over the conversation: a narrow terminal where F2 opened it."""
         editing = self.view.browsing and self.view.search_editing
         return self.columns() < WIDE_COLUMNS and (
-            self.overlay_open or editing or self.focused_timelines()
+            self.overlay_open or editing or self.focused_wide_panel()
         )
 
     def visible(self) -> bool:
@@ -3497,6 +4139,12 @@ class ActivityPanel:
                 view.chosen, view.opened, view.top = None, None, 0
                 return False
             return True
+        # A pending question can resolve while the reader has its details open.
+        if view.opened and view.opened not in listing.positions and listing.receipts:
+            for key, receipts in listing.receipts.items():
+                if any(view.opened == "event:" + receipt.key for receipt in receipts):
+                    view.opened = view.chosen = "event:" + key
+                    break
         if view.follow:
             if view.browsing or view.chosen is not None:
                 view.chosen = listing.entries[-1][1].key
@@ -3530,7 +4178,7 @@ class ActivityPanel:
         previous_size, self._size = self._size, (width, height)
         view = self.view
         view.overlay = self.over()
-        if view.overlay and (view.search_editing or self.focused_timelines()):
+        if view.overlay and (view.search_editing or self.focused_wide_panel()):
             # Keep the focused panel open when a resize moves it into an overlay.
             self.overlay_open = True
         key = (width, height, self._view_key())
@@ -3548,14 +4196,26 @@ class ActivityPanel:
             resized = previous_size is not None and previous_size != self._size
             self.snapshot(refresh=self._snapshot_dirty or resized)
             check_choice = self._prepare_selection()
+            self._sync_failure_preview()
             self._sync_step_controls()
             drawn = draw(self._snapshot, width, height, now_ms, view)
             preferred = view.chosen
             if check_choice and view.browsing and drawn.choices:
                 if not any(c.key == preferred for c in drawn.choices):
-                    preferred = (
-                        view.opened if self.on_timeline() and view.opened else drawn.choices[0].key
-                    )
+                    if view.page == "changes" and view.opened:
+                        # A continuation row may have rejoined its source line.
+                        line = (preferred or "").rpartition(":")[0]
+                        visible = {c.key for c in drawn.choices}
+                        preferred = next(
+                            (k for k in (line + ":0", view.opened) if k in visible),
+                            drawn.choices[0].key,
+                        )
+                    else:
+                        preferred = (
+                            view.opened
+                            if self.on_timeline() and view.opened
+                            else drawn.choices[0].key
+                        )
             if preferred != view.chosen:
                 view.chosen = preferred
                 drawn = draw(self._snapshot, width, height, now_ms, view)
@@ -3582,6 +4242,33 @@ class ActivityPanel:
             self.drawn(*self._size)
         self.app.invalidate()
 
+    def _sync_failure_preview(self):
+        """Read one result only when its failed step is expanded, including during replay."""
+        view, listing = self.view, self._drawn_listing
+        index = listing.positions.get(view.opened) if listing else None
+        step = listing.steps[index] if index is not None else None
+        seq = step.result_seq if step and step.mark == "failed" else None
+        view.preview_in_chat = seq is not None and seq in self.result_lines
+        if seq == view.preview_seq:
+            return
+        view.preview_seq, view.preview = seq, None
+        if not seq or not getattr(self.controls, "step_preview", None):
+            return
+        session, opened = self._session_id, view.opened
+
+        def current():
+            return (
+                self.view is view
+                and self._session_id == session
+                and view.opened == opened
+                and view.preview_seq == seq
+            )
+
+        def received(reply):
+            view.preview = reply.value
+
+        self.call("step_preview", seq, then=received, current=current)
+
     def _sync_step_controls(self):
         """Bind the opened row to current runtime ownership before drawing or acting."""
         view = self.view
@@ -3589,9 +4276,10 @@ class ActivityPanel:
             present = getattr(self.controls, "has_step_checkpoints", None)
             view.step_has_checkpoint = present() if present else True
         view.control_scope, view.can_steer, view.hold_requested = None, False, False
+        view.pause_scope = None
         if (
             view.page is not None
-            or not view.opened
+            or (not view.opened and not view.work)
             or self.controls is None
             or not self._session_id
             or not self.task_seq
@@ -3600,13 +4288,28 @@ class ActivityPanel:
             view.confirming = None
             return None
         activity = self.snapshot(refresh=self._snapshot_dirty)
-        listing = view.timeline_listing(activity.timeline)
+        scope = self.task_seq, self._session_id
+        live = getattr(self.controls, "can_control_task", None)
+        pending = getattr(self.controls, "hold_requested", None)
+        if (
+            view.work
+            and not view.chooser
+            and activity.now.level in ("working", "keep_an_eye")
+            and not activity.hold
+            and live
+            and live(*scope)
+            and not (pending and pending(*scope))
+        ):
+            view.pause_scope = scope
+        if not view.opened:
+            view.confirming = None
+            return None
+        listing = view.timeline_listing(view.prompt_steps(activity))
         index = listing.positions.get(view.opened)
         if index is None:
             view.confirming = None
             return None
         event = listing.steps[index]
-        scope = self.task_seq, self._session_id
         if event.job_id:
             owns = getattr(self.controls, "owns_job", None)
             if (
@@ -3618,10 +4321,8 @@ class ActivityPanel:
             ):
                 view.control_scope = scope
         elif activity.task_ended_ms is None:
-            live = getattr(self.controls, "can_control_task", None)
             if live and live(*scope):
                 view.control_scope, view.can_steer = scope, True
-                pending = getattr(self.controls, "hold_requested", None)
                 view.hold_requested = bool(pending and pending(*scope))
         if view.confirming and (view.control_scope is None or view.confirming[0] != view.opened):
             view.confirming = None
@@ -3644,8 +4345,7 @@ class ActivityPanel:
 
     def tick(self) -> None:
         """The gear's tick: the model's timers move, and a live panel is drawn again.
-        Every fourth tick (a second) it reads the context window; while the Agent page
-        is open, the agent's facts are asked for every FACTS_SECONDS."""
+        Every fourth tick (a second) it reads the context window."""
         had_timed_rows = self._snapshot is not None and bool(
             self._snapshot.told or self._snapshot.subagents
         )
@@ -3669,8 +4369,8 @@ class ActivityPanel:
             self._dirty = True
         if self.view.browsing and not self.visible():
             self.leave()  # a resize hid the panel: the keys go back to the message box
-        if self.view.page == "agent" and self.visible():
-            self.poll_facts()
+        if self.view.work and self.visible() and self.view.page in WORK_PAGES:
+            self.view.work.poll()
         if self.view.page == "timelines" and self.visible():
             self.refresh_graph()
         # What was fed since the last drawing shows now, whether or not a timer moves;
@@ -3684,6 +4384,8 @@ class ActivityPanel:
     def jobs(self, rows) -> None:
         """The job store's rows, read away from the screen's loop (TerminalScreen)."""
         if self.model.jobs(rows) is not False:
+            if self.view.work:
+                self.view.work.next_poll = 0
             self._snapshot_dirty = self._dirty = True
 
     def history(self, model, rows) -> None:
@@ -3713,11 +4415,11 @@ class ActivityPanel:
         self.seqs.clear()
         self.task_seq = None
         self._timeline_place = self._before_chooser = self._back = self._left_by_esc = None
-        self._before_search = self._drawn_listing = None
+        self._other_tab = self._drawn_listing = None
         self._drawn_query = ""
         self._note_about = ""
         self._note_scope = None
-        self._facts_at = self._snapshot = self.last = self._drawn_key = None
+        self._snapshot = self.last = self._drawn_key = None
         self._session_id, self._restored_through = session_id, 0
         for event in events:
             self._note(event)
@@ -3758,13 +4460,20 @@ class ActivityPanel:
         name = kind.get("type")
         if name == "user_message":
             self._timeline_place = None
-            self.view.confirming = None
-            if not self.archived():
-                self._reset_search()
-                self._drawn_listing = None
-                self.view.follow, self.view.review_at = True, None
-            if self.view.page is None and not self.view.chooser:
-                self.view.chosen, self.view.opened, self.view.top = None, None, 0
+            activity = self._other_tab if self.view.page == "changes" else self.view
+            if activity is not None:
+                activity.folded_chapter = None
+                if activity.page == "track" and (activity.opened or "").startswith("chapter:"):
+                    activity.opened = None
+                activity.confirming = None
+                if activity.past is None:
+                    activity.prompt = None
+                    if not activity.rule_draft:
+                        activity.reset_search()
+                    self._drawn_listing = None
+                    activity.follow, activity.review_at = True, None
+                if activity.page is None and not activity.chooser:
+                    activity.chosen, activity.opened, activity.top = None, None, 0
             self.task_seq = seq if type(seq) is int and seq > 0 else None
         elif name == "tool_call_requested" and isinstance(kind.get("call"), dict):
             call = kind["call"]
@@ -3811,13 +4520,17 @@ class ActivityPanel:
         return (self.view.page is None or self.archived()) and not self.view.chooser
 
     def archived(self) -> bool:
-        return self.view.page == "session" and self.view.past is not None
+        return self.view.page == "track" and self.view.past is not None
 
     def timeline_steps(self, snapshot) -> tuple:
         if self.archived():
             past = self.view.past
-            return snapshot.earlier[past].timeline if 0 <= past < len(snapshot.earlier) else ()
-        return snapshot.timeline
+            return (
+                self.view.prompt_steps(snapshot.earlier[past])
+                if 0 <= past < len(snapshot.earlier)
+                else ()
+            )
+        return self.view.prompt_steps(snapshot)
 
     def _review(self) -> None:
         view = self.view
@@ -3827,6 +4540,8 @@ class ActivityPanel:
 
     def start_search(self, *, exact=None) -> None:
         """Search the timeline while retaining the place to return to on Escape."""
+        if self.view.chooser and self.view.work and self.view.page is None:
+            self._close_chooser()
         if self.view.field is not None or self.view.chooser or self._back is not None:
             return
         if not self.may_browse() or not self.enter():
@@ -3834,14 +4549,27 @@ class ActivityPanel:
         view = self.view
         if view.page == "timelines":
             if view.graph_heads is None and view.graph_stop is None:
+                self._graph_detail(True)
                 view.search_editing, view.search_cursor = True, len(view.search_query)
                 self._refresh()
             return
+        if view.page == "changes":
+            if not view.search_editing:
+                view.before_search = view.position()
+            view.search_editing, view.search_cursor = True, len(view.search_query)
+            view.chosen = view.opened or view.chosen
+            view.opened = None
+            self._refresh()
+            return
+        if view.page == "track" and view.opened == "history":
+            prompt = self.chosen()
+            if prompt and prompt.kind == "task":
+                self.act(prompt.action)
         if not self.on_timeline():
             view.restore_position(self._timeline_place or (None, None, 0, True, None))
             view.page, view.past, self._timeline_place = None, None, None
-        if self._before_search is None:
-            self._before_search = view.position()
+        if view.before_search is None:
+            view.before_search = view.position()
         self._review()
         if exact is not None and exact != view.exact_filter:
             view.exact_filter, view.search_query = exact, ""
@@ -3851,25 +4579,32 @@ class ActivityPanel:
         self._refresh()
 
     def finish_search(self) -> None:
+        if self.view.rule_draft and self.view.rule_draft.editing:
+            draft = self.view.rule_draft
+            setattr(draft, draft.editing, self.view.search_query.strip())
+            self.view.chosen = "build:" + draft.editing
+            draft.editing, draft.error = "", ""
+            self.view.reset_search()
+            self._refresh()
+            return
         if self.view.comparison is not None and self.view.comparison.stage == "find":
             self.view.comparison.back(self)
             return
         if self.view.page == "timelines" or not self.view.search_query.strip():
             self.clear_search()
             return
+        if self.view.page == "changes":
+            self.view.before_search = None
         self.view.search_editing = False
         self._refresh()
 
     def clear_search(self) -> None:
-        if self._before_search is not None:
-            self.view.restore_position(self._before_search)
-        self._reset_search()
+        if self.view.rule_draft:
+            self.view.rule_draft.editing = ""
+        if self.view.before_search is not None:
+            self.view.restore_position(self.view.before_search)
+        self.view.reset_search()
         self._refresh()
-
-    def _reset_search(self) -> None:
-        self._before_search = None
-        self.view.exact_filter = False
-        self.view.search_query, self.view.search_cursor, self.view.search_editing = "", 0, False
 
     def edit_search(self, text="", *, delete=0) -> None:
         """Insert one line at the caret, or remove the previous/next character."""
@@ -3887,6 +4622,9 @@ class ActivityPanel:
         updated = query[:start] + text + query[end:]
         if updated != query:
             view.search_query, view.search_cursor = updated, start + len(text)
+            if view.rule_draft:
+                self._refresh()
+                return
             if file_find:
                 view.comparison.filter_files(self)
                 return
@@ -3934,7 +4672,7 @@ class ActivityPanel:
                 self.overlay_open = True
         view = self.view
         if not view.browsing and view.chosen is None and view.page is None:
-            view.chosen = "index:track"
+            view.chosen = "index:activity"
         view.browsing = True
         self.app.layout.focus(self.window)
         self._refresh()
@@ -3947,8 +4685,17 @@ class ActivityPanel:
             return
         if view.search_editing:
             self.finish_search()
-        view.browsing, view.field, view.chooser, view.watching = False, None, (), False
-        view.confirming, self._note_scope, view.note_target = None, None, ""
+        if view.work and view.work.confirm:
+            view.chosen = "stop:" + view.work.confirm
+            view.work.confirm = None
+            view.work.changed()
+        view.graph_stop = None
+        if view.chooser:
+            self._close_chooser()
+        view.browsing, view.confirming = False, None
+        # A resize or approval can take focus. Keep a nonempty draft bound to its task.
+        if not view.field or self._note_scope is None:
+            self._drop_note()
         self._back = None
         window, _buffer = self.composer()
         if window is not None and self.app.layout.has_focus(self.window):
@@ -3970,8 +4717,16 @@ class ActivityPanel:
         """Esc: back one level (the note, the chooser, a "back" waiting for its second
         b, an opened row, the page); on the calm view it leaves the panel."""
         view = self.view
-        if view.field is not None:
-            view.field, self._note_scope, view.note_target = None, None, ""
+        if view.reader:
+            self.close_prompt()
+        elif view.field is not None:
+            self._drop_note()
+        elif view.work and view.work.confirm:
+            view.chosen = "stop:" + view.work.confirm
+            view.work.confirm = None
+            view.work.changed()
+        elif view.page in WORK_PAGES and view.opened:
+            view.work.act("fold", view.opened)
         elif view.page == "timeline-changes" and view.comparison is not None:
             view.comparison.back(self)
         elif view.page == "branch-result" and view.branch_result:
@@ -3995,21 +4750,42 @@ class ActivityPanel:
         elif view.search_editing:
             self.clear_search()
             return
+        elif view.rule_draft:
+            if view.rule_draft.choosing:
+                view.rule_draft.choosing, view.chosen = False, "build:when"
+            else:
+                view.rule_draft, view.chosen = None, "custom"
+            view.top = 0
         elif view.chooser:
-            view.chooser, view.watching, view.chosen = (), False, self._before_chooser
+            self._close_chooser()
         elif self._back is not None:
             self._back, view.said = None, ""
+        elif view.page == "step_menu" and view.menu_prompts is not None:
+            position = view.menu_prompts
+            self.open_page("track", "history")
+            view.restore_position(position)
+        elif view.opened == "history":
+            self.open_page("activity")
+            return
         elif view.opened is not None:
+            view.chapter_step = None
             if view.opened.startswith("event:"):
                 view.chosen = view.opened
+            elif view.page == "rules" and view.opened.startswith("remove:"):
+                view.chosen = "rule:" + view.opened.removeprefix("remove:")
             view.opened = None
-        elif self.on_timeline() and view.search_query:
+        elif (self.on_timeline() or view.page == "changes") and view.search_query:
             self.clear_search()
             return
         elif self.archived():
             self.open_past(view.past)
             return
+        elif view.page == "changes":
+            self.open_page("activity")
+            return
         elif view.page is not None:
+            if view.work:
+                view.work.enter(None)
             view.restore_position(
                 self._timeline_place or (f"index:{view.page}", None, 0, True, None)
             )
@@ -4099,7 +4875,7 @@ class ActivityPanel:
         ):
             if destination == "last":
                 if not self.archived():
-                    self._reset_search()
+                    self.view.reset_search()
                 view.follow, view.review_at = not self.archived(), None
             else:
                 self._review()
@@ -4143,39 +4919,150 @@ class ActivityPanel:
         if self.may_browse() and self.view.field is None:
             self.move(direction * WHEEL_ROWS, scroll=True)
 
+    def _switch_work_tab(self, tab: str) -> None:
+        """Keep each tab's navigation local, sharing session data and keyboard focus."""
+        old = self.view
+        old.confirming = old.graph_stop = None
+        self._back = None
+        view = self._other_tab or View(page="changes" if tab == "changes" else None)
+        self._other_tab, self.view = old, view
+        view.work, view.browsing, view.wide_tabs = old.work, old.browsing, old.wide_tabs
+        view.graph_available, view.step_session = old.graph_available, old.step_session
+        self._drawn_listing = None
+        if view.work:
+            view.work.enter(view.page)
+        if view.page == "timelines":
+            self.refresh_graph(force=True)
+        elif view.comparison is not None and view.comparison.loading:
+            view.comparison.load(self)
+        self._refresh()
+
+    def open_prompt(self):
+        from .presentation import sanitize
+
+        view = self.view
+        if view.reader:
+            self.escape()
+            return
+        if not self.on_timeline() or view.field is not None or view.confirming:
+            return
+        task = self.snapshot()
+        if self.archived():
+            task = task.earlier[view.past]
+        part = view.prompt_number(task)
+        index = task.followups[part - 1][0] if part else 0
+        if not task.timeline:
+            return
+        key = task.timeline[index].key
+        read = getattr(self.model, "prompt_text", None)
+        text = read(key) if read else None
+        if not text:
+            self.say("Prompt unavailable")
+            return
+        view.reader = (view.page, view.position(), sanitize(text))
+        view.page = "prompt_reader"
+        view.restore_position(("prompt-line:0", None, 0, False, None))
+        self._refresh()
+
+    def close_prompt(self):
+        view = self.view
+        view.page, position, _ = view.reader
+        view.reader = None
+        view.restore_position(position)
+
     def open_page(self, page: str, opened: str | None = None) -> None:
         view = self.view
+        if view.reader and page != "changes":
+            self.close_prompt()
+            if page in ("steps", "activity"):
+                self._refresh()
+                return
+        if page in WORK_PAGES and not view.work:
+            return
+        if view.chooser:
+            self._close_chooser()
+            self._refresh()
+        if page == "changes":
+            if view.tab != "changes":
+                self._switch_work_tab("changes")
+            return
+        if view.tab == "changes":
+            self._switch_work_tab("activity")
+            if page == "activity":
+                return
+            view = self.view
+        if view.rule_draft:
+            if page == "rules" and not opened:
+                return
+            view.rule_draft = None
+            view.reset_search()
+        view.menu_prompts = (
+            view.position()
+            if page == "step_menu" and view.page == "track" and view.opened == "history"
+            else None
+        )
+        if view.past is not None:
+            view.prompt = None
+        if page in ("activity", "steps"):
+            if view.page is None and not view.chooser:
+                return
+            if view.work:
+                view.work.enter(None)
+            self.view.reset_search()
+            view.page, view.chooser, view.past, view.comparison = None, (), None, None
+            view.graph_stop = view.graph_heads = view.branch_result = None
+            view.restore_position(self._timeline_place or (None, None, 0, True, None))
+            self._timeline_place = None
+            self._refresh()
+            return
+        if (
+            page == view.page
+            and not opened
+            and page in ("rules", "timelines")
+            and view.graph_heads is None
+            and not view.chooser
+        ):
+            return
         if view.page is None and self.on_timeline():
             if (view.chosen or "").startswith("event:"):
                 self._timeline_place = view.position()
-            elif self._before_search is not None:
-                self._timeline_place = self._before_search
-        self._reset_search()
+            elif view.before_search is not None:
+                self._timeline_place = view.before_search
+        self.view.reset_search()
         view.page, view.opened, view.top, view.chooser, view.past = page, opened, 0, (), None
+        if page == "track":
+            view.folded_chapter = None
+        if view.work:
+            view.work.enter(page)
         view.chosen = opened
         view.graph_heads = view.graph_anchor = view.graph_saved_node = None
         view.branch_result = None
         view.graph_more, view.graph_started_agent = False, None
         view.graph_steps = ()
         view.comparison = None
-        if page == "agent":
-            self.poll_facts(force=True)
-        elif page == "timelines":
+        if page == "step_menu" and view.everything:
+            view.chosen = "show:Everything"
+        if page == "timelines":
             view.chosen = view.graph.initial() if view.graph is not None else None
             self.refresh_graph(force=True)
         self._refresh()
 
-    def open_past(self, number: int) -> None:
+    def open_past(self, number: int, part: int | None = None) -> None:
         view = self.view
-        if view.page != "session" or not 0 <= number < len(self.snapshot().earlier):
+        if not 0 <= number < len(self.snapshot().earlier):
             return
-        self._reset_search()
+        if view.page is None:
+            self.open_page("track", "history")
+        if view.page != "track":
+            return
+        self.view.reset_search()
         self._drawn_listing = None
         view.opened, view.top, view.review_at = None, 0, None
-        if view.past == number:
-            view.past, view.chosen = None, f"past:{number}"
-        else:
-            view.past, view.chosen, view.follow = number, None, False
+        if view.past == number and (part is None or part == view.prompt):
+            self.act(("history",))
+            return
+        view.prompt = part
+        view.past, view.chosen, view.follow = number, None, False
         self._refresh()
 
     def click(self, action: tuple) -> None:
@@ -4183,10 +5070,18 @@ class ActivityPanel:
         does; a word does what its key does."""
         if action[0] != "toggle" and not self.may_browse():
             return
-        if self.view.field is not None and action[0] not in ("send", "escape", "toggle"):
+        if action[0] == "panel-width":
+            if self.owns_keyboard() or self.enter():
+                self.act(action)
+            return
+        if self.view.field is not None and action[0] not in ("send", "escape", "toggle", "browse"):
             return
         if self.view.comparison is not None:
-            if action[0] == "press" and not self.view.comparison.accepts(action[2]):
+            if (
+                action[0] == "press"
+                and action[2][0] != "page"
+                and not self.view.comparison.accepts(action[2])
+            ):
                 return
             if (
                 action[0] not in _COMPARISON_NAVIGATION
@@ -4199,6 +5094,8 @@ class ActivityPanel:
             "page",
             "past",
             "current-timeline",
+            "full-prompt",
+            "history",
             "search-clear",
             "search-done",
             "last-failure",
@@ -4208,6 +5105,7 @@ class ActivityPanel:
             "graph-steps",
             "graph-start",
             "graph-more",
+            "graph-detail",
             "graph-show",
             "graph-refresh",
             "graph-open",
@@ -4228,8 +5126,21 @@ class ActivityPanel:
             if not self.view.browsing and not self.enter():
                 return
         if action[0] == "press":
+            # A mouse event can outlive the frame containing its file or job.
+            # Check both the row and its action before moving the selection.
+            if action[2][0] == "work" and (
+                self.view.page not in WORK_PAGES
+                or not any(
+                    row.key == action[1] and row.action == action[2]
+                    for row in self._navigation_rows()
+                )
+            ):
+                return
             if action[2][0] != "page":
                 self.view.chosen = action[1]
+            if self.view.reader:
+                self._refresh()
+                return
             if action[2][0] in ("checkpoint", "graph-agent", "graph-open"):
                 # A single click selects a row. Opening a branch is a distinct action.
                 self._refresh()
@@ -4242,9 +5153,16 @@ class ActivityPanel:
         """What a key, a click or Enter on the chosen row does."""
         name, args = action[0], action[1:]
         view = self.view
-        if view.page == "timelines" and view.search_editing:
+        if name == "panel-width":
+            if self.columns() > PANEL_COLUMNS + 1:
+                tab = view.width_tab
+                widen = args[0] if args else tab not in view.wide_tabs
+                view.wide_tabs = view.wide_tabs | {tab} if widen else view.wide_tabs - {tab}
+                self._refresh()
+            return
+        if view.page == "timelines" and view.search_editing and name != "page":
             if name in ("graph-heads", "graph-show"):
-                self._reset_search()
+                self.view.reset_search()
             elif name not in ("graph-find", "graph-match", "search-clear", "escape", "toggle"):
                 return
         if view.comparison is not None:
@@ -4255,7 +5173,7 @@ class ActivityPanel:
                 if name == "search-clear":
                     self.escape()
                     return
-                if name in ("page", "graph-show", "graph-refresh"):
+                if name in ("graph-show", "graph-refresh"):
                     return
             if name.startswith("compare-"):
                 view.comparison.act(self, action)
@@ -4272,6 +5190,17 @@ class ActivityPanel:
             self.start_search()
         elif name == "graph-match":
             self.checkpoint_match(args[0])
+        elif name == "show-steps" and view.page == "step_menu":
+            if view.menu_prompts is not None:
+                view.everything = args[0]
+                self.escape()
+                return
+            self.open_page("activity")
+            if view.everything != args[0]:
+                view.everything, view.opened = args[0], None
+        elif name == "listing" and self.on_timeline():
+            view.everything = not view.everything
+            view.opened = None
         elif name == "search":
             self.start_search(exact=False)
         elif name == "exact-filter" and self.on_timeline():
@@ -4301,6 +5230,17 @@ class ActivityPanel:
                 self.act(chosen.action)
         elif name == "page":
             self.open_page(*args)
+        elif name == "step-change" and view.work and view.tab == "activity":
+            self.open_page("changes")
+            self.view.reset_search()
+            self.view.restore_position((None, None, 0, False, None))
+            self.view.work.reveal_path = args[0]
+            self._refresh()
+        elif name == "work" and view.work and view.page in WORK_PAGES:
+            if view.page == "changes" and view.search_editing and args[0] == "fold":
+                self.view.before_search = None
+                view.search_editing = False
+            view.work.act(*args)
         elif name == "step-checkpoint":
             self._step_checkpoint(*args)
         elif name in ("graph-show", "graph-refresh"):
@@ -4324,6 +5264,8 @@ class ActivityPanel:
                 view.graph_save_task = self.call(
                     "save_timeline_checkpoint", then=self._checkpoint_saved
                 )
+        elif name == "graph-detail" and view.page == "timelines" and view.graph_heads is None:
+            self._graph_detail(not view.graph_all)
         elif name == "graph-more" and view.page == "timelines" and view.graph_heads is None:
             view.graph_more = not view.graph_more
         elif name == "graph-start" and view.page == "timelines" and view.graph_heads is None:
@@ -4496,8 +5438,12 @@ class ActivityPanel:
                 and view.chosen == "checkpoint:" + node_id
             ):
                 self.call("fork_timeline", node_id, switch=args[1], then=self._graph_action_done)
+        elif name == "full-prompt":
+            self.open_prompt()
+            return
         elif name == "current-timeline":
-            self._reset_search()
+            view.prompt = args[0] if args and args[0] < len(self.snapshot().followups) else None
+            self.view.reset_search()
             self._timeline_place = None
             view.page, view.past, view.chooser = None, None, ()
             view.restore_position((None, None, 0, True, None))
@@ -4505,19 +5451,29 @@ class ActivityPanel:
         elif name == "edge":
             self.edge(args[0])
         elif name == "past":
-            self.open_past(args[0])
+            self.open_past(*args)
         elif name == "open":
             if self.on_timeline():
                 view.search_editing = False
                 self._review()
             view.chosen = args[0]
-            view.opened = None if view.opened == args[0] else args[0]
+            if view.page == "track" and view.chosen.startswith("chapter:"):
+                view.filter = 0
+                view.folded_chapter = view.chosen if view.opened == view.chosen else None
+            if view.opened == view.chosen:
+                view.opened = None
+            else:
+                view.opened = view.chosen
         elif name == "jump":
             self.jump(args[0], args[1] if len(args) > 1 else None, focus_chat=len(args) > 1)
         elif name == "track-step":
             self.jump_track(*args)
         elif name == "step-control":
             self.control_event(*args)
+        elif name == "pause-task":
+            if args == view.pause_scope and args == (self.task_seq, self._session_id):
+                self.call("control_step", "hold", *args)
+                self._drawn_key = None
         elif name == "hold":
             activity = self.snapshot()
             held = activity.now.level == "held" or (
@@ -4538,15 +5494,38 @@ class ActivityPanel:
             self.open_chooser(watching=True)
         elif name == "pick":
             self.pick(args[0])
+        elif name == "history":
+            snapshot = self.snapshot()
+            n = view.past if self.archived() else len(snapshot.earlier)
+            task = snapshot.earlier[n] if self.archived() else snapshot
+            selected = f"past:{n}" if self.archived() else "session:current"
+            if task.followups:
+                selected = f"prompt:{n}:{view.prompt_number(task)}"
+            self.open_page("track", "history")
+            view.chosen = selected
         elif name == "filter":
-            if view.page != "track":
+            if view.page != "track" or view.opened == "history":
                 self.open_page("track")
+                return
             view.filter = (view.filter + 1) % len(FILTERS)
+            if (view.opened or "").startswith("chapter:"):
+                view.opened = None
+        elif name == "builder" and view.page == "rules":
+            self.build_rule(*args)
         elif name == "rule":
             self.call("toggle_rule", args[0])
-        elif name == "unwatch":
-            if self.model.unwatch(args[0]):
+        elif name == "ask-remove" and view.page == "rules" and not view.chooser:
+            choice = self.chosen()
+            if choice and choice.kind == "rule":
+                identifier = args[0] if args else choice.action[1]
+                view.opened, view.chosen, view.top = "remove:" + identifier, "keep-rule", 0
+        elif name == "remove-rule" and view.page == "rules" and view.opened == "remove:" + args[0]:
+            view.opened, view.chosen = None, "add"
+            if args[1] != "watch":
+                self.call("remove_rule", args[0], tell=True)
+            elif self.model.unwatch(args[0]):
                 self._snapshot_dirty = self._dirty = True
+                self.say("Watch removed")
             else:
                 self.say("That watch has ended")
         elif name == "export":
@@ -4614,7 +5593,7 @@ class ActivityPanel:
                 self.call("control_step", verb, task_seq, session_id, tell=True)
 
     def jump_track(self, step_ids, at_ms, task_started_ms, source_key=None) -> None:
-        """Resolve a compact Track row against the current task's individual operations."""
+        """Resolve a grouped step against the current task's individual operations."""
         activity = self.snapshot(refresh=self._snapshot_dirty)
         if self.view.page != "track" or activity.task_started_ms != task_started_ms:
             return
@@ -4663,10 +5642,24 @@ class ActivityPanel:
         self._track_timeline(activity, matches[0].key)
 
     def _track_timeline(self, activity, source_key, *, expand=False) -> None:
-        self._reset_search()
+        self.view.reset_search()
         view = self.view
         key = "event:" + source_key
-        top = view.timeline_listing(activity.timeline).positions.get(key)
+        view.chapter_step = None
+        if activity.followups:
+            index = next(
+                (i for i, step in enumerate(activity.timeline) if step.key == source_key), None
+            )
+            if index is None:
+                return
+            view.prompt = sum(start <= index for start, _ in activity.followups)
+            view.chapter_step = key
+        top = view.timeline_listing(view.prompt_steps(activity)).positions.get(key)
+        if top is None and view.work:
+            listing = view._listings.get(view.prompt_steps(activity), "")
+            if key in listing.positions:
+                view.chapter_step = key
+                top = listing.with_step(key).positions[key]
         if top is None:
             return  # The recorded event belongs to a task that is no longer current.
         self._drawn_listing = self._timeline_place = None
@@ -4743,6 +5736,19 @@ class ActivityPanel:
             self.enter()
         self.refresh_graph(force=True)
 
+    def _graph_detail(self, everything):
+        view = self.view
+        graph = view.graph
+        if not graph or not graph.has_activity or view.graph_all == everything:
+            return
+        view.graph_all = everything
+        view.graph = _CheckpointGraph(graph.source, everything=everything)
+        point = (view.chosen or "").removeprefix("checkpoint:")
+        while point in graph.nodes and point not in view.graph.nodes:
+            point = graph.nodes[point].parent
+        view.chosen = "checkpoint:" + point if point in view.graph.nodes else view.graph.initial()
+        view.top = 0
+
     def _receive_graph(self, result):
         data = result if isinstance(result, dict) else getattr(result, "value", None)
         if not isinstance(data, dict) or not {"current", "heads", "nodes"} <= data.keys():
@@ -4757,7 +5763,7 @@ class ActivityPanel:
         if same and view.graph_started_agent is None:
             return True
         if not same and (previous is None or not previous.update_status(data)):
-            view.graph = _CheckpointGraph(data)
+            view.graph = _CheckpointGraph(data, everything=view.graph_all)
         graph = view.graph
         if view.graph_started_agent is not None:
             checkpoint, child = view.graph_started_agent
@@ -4847,6 +5853,8 @@ class ActivityPanel:
             self.open_page("timelines")
             self._receive_graph(data["graph"])
             point, child = data["point"], data["child"]
+            if point not in view.graph.nodes:
+                self._graph_detail(True)
             view.chosen = "checkpoint:" + point
             if child:
                 view.graph_anchor, view.graph_heads = view.chosen, point
@@ -4865,7 +5873,7 @@ class ActivityPanel:
     def _open_checkpoint_steps(self, node):
         view = self.view
         chosen = "checkpoint:" + node
-        self.say("Loading checkpoint steps…")
+        self.say("Loading checkpoint activity…")
 
         def received(result):
             if (
@@ -4877,7 +5885,7 @@ class ActivityPanel:
             ):
                 return
             if not isinstance(result.value, dict) or result.value.get("node") != node:
-                self.say("Could not load checkpoint steps")
+                self.say("Could not load checkpoint activity")
                 return
             view.graph_anchor = chosen
             view.graph_steps = result.value["steps"]
@@ -4885,9 +5893,10 @@ class ActivityPanel:
             view.chosen = "checkpoint-step:0" if view.graph_steps else None
             view.said = ""
 
-        self.call("checkpoint_steps", node, then=received)
+        options = {"grouped": True} if node in view.graph.grouped else {}
+        self.call("checkpoint_steps", node, then=received, **options)
 
-    def call(self, name: str, *args, tell: bool = False, then=None, **kwargs):
+    def call(self, name: str, *args, tell: bool = False, then=None, current=None, **kwargs):
         """Ask the runtime (``controls``); its words show in the quiet row when it could
         not, or with ``tell`` when it could. ``then`` gets a Result that went well."""
         controls = self.controls
@@ -4911,7 +5920,7 @@ class ActivityPanel:
 
             def answered(task):
                 failed = task.cancelled() or task.exception() is not None
-                if self.controls is not controls:
+                if self.controls is not controls or (current is not None and not current()):
                     return
                 if failed:
                     self.say("That did not work")
@@ -4935,83 +5944,87 @@ class ActivityPanel:
             self.view.said = ""
         self._dirty = True
 
-    def poll_facts(self, force: bool = False) -> None:
-        """The Agent page's facts from the runtime, at most every FACTS_SECONDS."""
-        now = self.clock()
-        if not force and self._facts_at is not None and now - self._facts_at < FACTS_SECONDS:
-            return
-        self._facts_at = now
-        method = getattr(self.controls, "agent_facts", None) if self.controls else None
-        if method is None:
-            return
-        try:
-            result = method()
-        except Exception:
-            return
-        if getattr(result, "ok", False) and isinstance(getattr(result, "value", None), dict):
-            self.view.facts = agent_rows(result.value)
-            self._dirty = True
-
-    def _call_of(self, choice) -> tuple[str, str, str]:
-        """The tool, command and path behind a chosen row, else behind the newest step."""
+    def _call_of(self, choice, *, watching=False) -> tuple[str, str, str]:
+        """A watch must target the selected step, including its expanded actions."""
         ids = list(choice.step_ids) if choice is not None else []
-        if not ids:
+        if not ids and self.view.opened and self.on_timeline() and self._drawn_listing:
+            position = self._drawn_listing.positions.get(self.view.opened)
+            if position is not None and choice and choice.key.startswith(self.view.opened + "/"):
+                ids = self._drawn_listing.entries[position][1].step_ids
+        if not ids and not watching:
             steps = self.snapshot().steps
             ids = list(steps[-1].step_ids) if steps else []
         return next((self.calls[each] for each in ids if each in self.calls), ("", "", ""))
 
-    def open_chooser(self, watching: bool) -> None:
-        """p: the stop points that fit the chosen row; w: what to watch it for."""
-        _tool, command, path = self._call_of(self.chosen())
-        if watching:
-            if command:
-                values = (
-                    ("passes", "passes"),
-                    ("fails", "fails"),
-                    ("ends", "ends"),
-                    ("runs longer than usual", "past_usual"),
-                )
-                options = [
-                    (f"{command} {words}", "watch", command, value) for words, value in values
-                ]
-            elif path:
-                name = name_of(path)
-                options = [
-                    (f"{name} is read or changed", "watch", path, None),
-                    (f"{name} is read", "watch", path, "read"),
-                    (f"{name} changes", "watch", path, "changed"),
-                ]
-            else:
-                self.say("Choose a command or a file to watch")
+    def build_rule(self, field, key=None):
+        self._drawn_key = None  # The draft can change while the selection stays put.
+        view, draft = self.view, self.view.rule_draft
+        if field == "new":
+            view.rule_draft = custom_rules.Draft()
+            view.opened, view.chosen, view.top = None, "build:when", 0
+            view.said = ""
+            return
+        if not draft or draft.editing:
+            return
+        draft.error = ""
+        if field == "when":
+            draft.choosing, view.chosen = True, "type:" + draft.condition
+        elif field == "choose":
+            draft.choose(custom_rules.BY_KEY[key])
+            view.chosen = "build:target" if draft.spec.target else "build:amount"
+        elif field in ("target", "amount"):
+            draft.editing = field
+            view.search_query = getattr(draft, field)
+            view.search_cursor, view.search_editing = len(view.search_query), True
+        elif field == "effect":
+            draft.effect = "hold" if draft.effect == "tell" else "tell"
+        elif field == "save":
+            try:
+                kind, subject, value = draft.validate()
+            except ValueError as error:
+                draft.error = str(error)
                 return
-        else:
-            options = []
-            if command:
-                options += [
-                    (f"before {command} runs again", "command_again", command, None),
-                    (f"when {command} fails 2 times", "fails", command, 2),
-                ]
-            if path:
-                folder = path.rpartition("/")[0]
-                options.append((f"before any change to {name_of(path)}", "change_file", path, None))
-                if folder:
-                    options.append(
-                        (f"before any change in {folder}/", "change_folder", folder, None)
-                    )
-            options += [
-                ("before the next command", "next_command", "", None),
-                ("when a test run fails 2 times", "fails", "", 2),
-                ("when it is slipping", "sign", "slipping", None),
-                ("when it goes in circles", "sign", "circles", None),
-                ("before something new", "new", "", None),
-                ("before it finishes", "before_end", "", None),
-            ]
+
+            def saved(_result):
+                if view.rule_draft is draft:
+                    view.rule_draft, view.chosen, view.top = None, "custom", 0
+                    self.say("Rule saved")
+
+            if kind == "watch":
+                if self.model.watch(
+                    {"kind": "watch", "action": "tell", "subject": subject, "value": value}
+                ):
+                    self._snapshot_dirty = self._dirty = True
+                    saved(None)
+                else:
+                    draft.error = "That watch is already active."
+            else:
+                self.call("add_rule", kind, subject, value, action=draft.effect, then=saved)
+
+    def open_chooser(self, watching: bool) -> None:
+        """p: the stop points that fit the chosen row; t: what to watch it for."""
+        if self.view.chooser:
+            if self.view.watching == watching:
+                self._close_chooser()
+                self._refresh()
+            return
+        _tool, command, path = self._call_of(self.chosen(), watching=watching)
+        options = rule_choices(command, path, watching)
+        if not options:
+            self.say("Choose a command or a file to watch")
+            return
         if not self.view.browsing and not self.enter():
             return
         view = self.view
-        self._before_chooser = view.chosen
+        self._before_chooser = view.position()
         view.chooser, view.watching, view.chosen = tuple(options), watching, "pick:0"
         self._refresh()
+
+    def _close_chooser(self):
+        self.view.chooser, self.view.watching = (), False
+        if self._before_chooser is not None:
+            self.view.restore_position(self._before_chooser)
+            self._before_chooser = None
 
     def pick(self, number: int) -> None:
         view = self.view
@@ -5019,7 +6032,7 @@ class ActivityPanel:
             return
         _words, kind, subject, value = view.chooser[number]
         watching = view.watching
-        view.chooser, view.watching, view.chosen = (), False, self._before_chooser
+        self._close_chooser()
         if watching:
             rule = {"kind": "watch", "subject": subject, "action": "tell", "value": value}
             if self.model.watch(rule):
@@ -5037,7 +6050,9 @@ class ActivityPanel:
             return
         view = self.view
         if about is None and self._session_id and self.on_timeline() and not self.archived():
-            listing = view.timeline_listing(self.snapshot(refresh=self._snapshot_dirty).timeline)
+            listing = view.timeline_listing(
+                view.prompt_steps(self.snapshot(refresh=self._snapshot_dirty))
+            )
             key = view.chosen if view.chosen in listing.positions else view.opened
             if key in listing.positions:
                 view.opened = key
@@ -5070,9 +6085,13 @@ class ActivityPanel:
         view.field = ""
         self._refresh()
 
+    def _drop_note(self) -> None:
+        self.view.field, self.view.note_target, self.view.note_pending = None, "", None
+        self._note_scope, self._note_about = None, ""
+
     def send_note(self) -> None:
         view = self.view
-        if view.field is None or not self.may_browse():
+        if view.field is None or view.note_pending is not None or not self.may_browse():
             return
         text = view.field
         if not text.strip():
@@ -5084,11 +6103,34 @@ class ActivityPanel:
             if scope != (self.task_seq, self._session_id) or not live or not live(*scope):
                 self.say("This task has ended. Esc closes the note.")
                 return
-        view.field, self._note_scope, view.note_target = None, None, ""
+
+        # Esc may close this draft and open a new one before the reply arrives.
+        token = view.note_pending = object()
+
+        def current():
+            return self.view is view and view.note_pending is token
+
+        def accepted(result):
+            if view.field == text:
+                self._drop_note()
+            if scope and result.words:
+                self.say(result.words)
+
+        def settled(_task):
+            if current():
+                view.note_pending = None
+                self.app.invalidate()
+
         if scope:
-            self.call("note_step", *scope, self._note_about, text, tell=True)
+            task = self.call(
+                "note_step", *scope, self._note_about, text, then=accepted, current=current
+            )
         else:
-            self.call("note", self._note_about, text, "next")
+            task = self.call("note", self._note_about, text, "next", then=accepted, current=current)
+        if task is None:
+            settled(None)
+        else:
+            task.add_done_callback(settled)
 
     def back(self) -> None:
         """b: the files back as they were right after the chosen step (or the newest
@@ -5120,31 +6162,45 @@ class ActivityPanel:
         searching = Condition(lambda: self.view.search_editing)
         finding = searching & Condition(lambda: self.view.page == "timelines")
         free = ~writing & ~searching
-        shortcuts = free & Condition(lambda: self.view.confirming is None)
+        shortcuts = free & Condition(
+            lambda: self.view.confirming is None and not self.view.rule_draft
+        )
         graph = shortcuts & Condition(lambda: self.view.page == "timelines")
         branches = graph & Condition(lambda: self.view.graph_heads is not None)
         comparing = shortcuts & Condition(lambda: self.view.comparison is not None)
         ordinary = (
             shortcuts
             & ~graph
+            & Condition(lambda: self.view.page not in WORK_PAGES)
             & ~comparing
-            & Condition(lambda: self.view.page not in ("checkpoint-steps", "branch-result"))
+            & Condition(
+                lambda: self.view.page not in ("checkpoint-steps", "branch-result", "prompt_reader")
+            )
         )
         timeline = free & Condition(self.on_timeline)
 
         def does(action):
             return lambda event: self.act(action)
 
-        keys.add("up", filter=~writing)(lambda event: self.move(-1))
-        keys.add("down", filter=~writing)(lambda event: self.move(1))
-        keys.add("pageup", filter=~writing)(lambda event: self.move_page(-1))
-        keys.add("pagedown", filter=~writing)(lambda event: self.move_page(1))
+        builder_input = Condition(
+            lambda: bool(self.view.rule_draft and self.view.rule_draft.editing)
+        )
+        keys.add("up", filter=~writing & ~builder_input)(lambda event: self.move(-1))
+        keys.add("down", filter=~writing & ~builder_input)(lambda event: self.move(1))
+        keys.add("pageup", filter=~writing & ~builder_input)(lambda event: self.move_page(-1))
+        keys.add("pagedown", filter=~writing & ~builder_input)(lambda event: self.move_page(1))
         keys.add("home", filter=free)(does(("edge", "first")))
         keys.add("end", filter=free)(does(("edge", "last")))
         keys.add("c-home", filter=free)(does(("edge", "first")))
         keys.add("c-end", filter=free)(does(("edge", "last")))
         keys.add("c-a", filter=timeline)(does(("edge", "first")))
         keys.add("c-e", filter=timeline)(does(("edge", "last")))
+        keys.add(
+            "e",
+            filter=timeline
+            & shortcuts
+            & Condition(lambda: self.view.work is not None and not self.view.search_query),
+        )(does(("listing",)))
         keys.add("!", filter=timeline & shortcuts)(does(("last-failure",)))
         keys.add("tab", filter=free)(lambda event: self.traverse(1))
         keys.add("s-tab", filter=free)(lambda event: self.traverse(-1))
@@ -5154,7 +6210,26 @@ class ActivityPanel:
         keys.add("c-j", filter=free)(does(("activate",)))
         keys.add("enter", filter=writing)(does(("send",)))
         keys.add("enter", filter=free)(does(("activate",)))
-        keys.add("/", filter=ordinary)(does(("search",)))
+        changes = shortcuts & Condition(lambda: self.view.page == "changes")
+        keys.add(
+            "P", filter=shortcuts & (timeline | Condition(lambda: self.view.reader is not None))
+        )(does(("full-prompt",)))
+        keys.add(
+            "T",
+            filter=timeline
+            & shortcuts
+            & Condition(lambda: self.snapshot().task_started_ms is not None),
+        )(does(("history",)))
+        keys.add("W", filter=free)(does(("panel-width",)))
+        keys.add("w", filter=free)(does(("panel-width",)))
+        keys.add("/", filter=ordinary | changes)(does(("search",)))
+        for key, group, direction in (
+            ("j", "file", 1),
+            ("k", "file", -1),
+            ("n", "hunk", 1),
+            ("p", "hunk", -1),
+        ):
+            keys.add(key, filter=changes)(does(("work", "jump", group, direction)))
         keys.add("?", filter=timeline & shortcuts)(does(("exact-filter",)))
         keys.add("/", filter=graph & ~branches)(does(("graph-find",)))
         graph_available = shortcuts & Condition(lambda: self.view.graph_available)
@@ -5162,6 +6237,9 @@ class ActivityPanel:
         keys.add("f4", filter=graph_available)(does(("graph-show",)))
         keys.add("l", filter=graph)(does(("graph-heads", "*")))
         keys.add("p", filter=graph & ~branches)(does(("graph-parent",)))
+        rules = shortcuts & Condition(lambda: self.view.page == "rules" and not self.view.chooser)
+        for key in ("d", "delete"):
+            keys.add(key, filter=rules)(does(("ask-remove",)))
         keys.add("d", filter=graph & ~branches)(does(("graph-parent-changes",)))
         keys.add("d", filter=branches)(does(("graph-compare-key",)))
         keys.add("b", filter=branches)(does(("graph-another-key",)))
@@ -5172,6 +6250,7 @@ class ActivityPanel:
         inspecting = comparing | Condition(lambda: self.view.page == "branch-result")
         keys.add(Keys.BracketedPaste, filter=inspecting)(lambda event: None)
         keys.add("t", filter=graph & ~branches)(does(("graph-start", None)))
+        keys.add("e", filter=graph & ~branches)(does(("graph-detail",)))
         keys.add("m", filter=graph & ~branches)(does(("graph-more",)))
         keys.add("c", filter=graph)(does(("graph-save",)))
         keys.add("v", filter=graph)(does(("graph-steps", None)))
@@ -5226,8 +6305,42 @@ class ActivityPanel:
         keys.add("escape", eager=True)(lambda event: self.escape())
         keys.add("f3")(lambda event: self.leave())
         keys.add("c-g")(lambda event: self.leave())
-        for digit, page in zip("1234", PAGES, strict=True):
-            keys.add(digit, filter=shortcuts)(does(("page", page)))
+        tabs = free & Condition(
+            lambda: (
+                self.view.work is not None
+                and not self.view.chooser
+                and self.view.confirming is None
+            )
+        )
+
+        def switch(direction):
+            position = WORK_VIEWS.index(self.view.tab)
+            self.act(("page", WORK_VIEWS[(position + direction) % len(WORK_VIEWS)]))
+
+        keys.add("left", filter=tabs)(lambda event: switch(-1))
+        keys.add("right", filter=tabs)(lambda event: switch(1))
+        keys.add(
+            "r", filter=shortcuts & Condition(lambda: self.view.page in ("jobs", "plan", "changes"))
+        )(does(("work", "read")))
+
+        keys.add(
+            "j",
+            filter=ordinary
+            & Condition(
+                lambda: self.view.work is not None and self.view.page in (None, "step_menu")
+            ),
+        )(does(("page", "jobs")))
+
+        def go_to_page(number):
+            page = dict(self.view.activity_pages).get(number)
+            if page is None:
+                self.say("Timelines unavailable in this session")
+                self._refresh()
+            else:
+                self.act(("page", "steps" if page == "activity" else page))
+
+        for number in range(1, len(ACTIVITY_PAGES) + 1):
+            keys.add(str(number), filter=shortcuts)(lambda event, number=number: go_to_page(number))
         # Letters only while the panel has the keyboard, and never y, s or n: those
         # answer questions.
         letters = {
@@ -5236,7 +6349,7 @@ class ActivityPanel:
             "p": ("stop",),
             "m": ("note",),
             "b": ("back",),
-            "w": ("watch",),
+            "t": ("watch",),
             "v": ("filter",),
         }
         for letter, action in letters.items():
@@ -5244,6 +6357,14 @@ class ActivityPanel:
             keys.add(letter, filter=ordinary)(
                 lambda event, action=action: None if self.archived() else self.act(action)
             )
+
+        @keys.add(Keys.BracketedPaste, filter=writing)
+        def paste_note(event):
+            text = " ".join(event.data.splitlines())
+            self.view.field += "".join(
+                " " if ch.isspace() else ch for ch in text if ch.isprintable() or ch.isspace()
+            )
+            self._refresh()
 
         @keys.add("backspace", filter=writing)
         def rub(event):
@@ -5261,6 +6382,8 @@ class ActivityPanel:
                 if len(data) == 1 and data.isprintable():
                     self.view.field += data
                     self._refresh()
+                return
+            if self.view.rule_draft:
                 return
             if self.view.confirming:
                 # A typed answer belongs to this particular local question and

@@ -249,7 +249,7 @@ class Runtime:
         return self._open_agent().holds.asking_now
 
     def agent_facts(self) -> dict:
-        """The Agent page's read-only facts, as short words and lists. Cheap enough to
+        """The agent's read-only facts, as short words and lists. Cheap enough to
         ask every few seconds: nothing is started, listed from disk or sent."""
         return agent_facts(self, self._open_agent())
 
@@ -760,7 +760,7 @@ def _clock(ms: int) -> str:
 
 
 def agent_facts(runtime: Runtime, agent) -> dict:
-    """What the Agent page shows: model, mode and permissions, context, limits, tools,
+    """Read the model, mode and permissions, context, limits, tools,
     servers, skills, hooks, memory, instructions and subagent profiles."""
     from .policy import MODE_NAMES, approval_mode
 

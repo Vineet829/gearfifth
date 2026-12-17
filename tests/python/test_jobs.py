@@ -1012,3 +1012,15 @@ def test_a_jobs_request_never_rests_in_a_file(lab, monkeypatch):
     assert seen == [], seen
     assert sorted(info["state"] for info in registry.jobs.list()) == ["exited", "failed"]
     asyncio.run(registry.close())
+
+
+def test_completed_job_carries_test_report(lab, monkeypatch):
+    from test_core import project_python
+
+    project_python(lab.root, monkeypatch)
+    (lab.workspace / "test_ok.py").write_text("def test_one(): pass\n")
+    registry = ToolRegistry(lab.workspace, {"home": str(lab.home), "mode": "build"})
+    identifier = start_job(lab, registry, "python3 -m pytest -q")
+    eventually(lambda: not registry.jobs.get(identifier)["active"])
+    info = registry.jobs.get(identifier)
+    assert info.get("test_counts") == {"passed": 1, "failed": 0, "skipped": 0}, info

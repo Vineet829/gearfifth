@@ -231,7 +231,7 @@ ScriptedProvider.stream = controlled
 
     try:
         client.resize(154, 38)
-        shows("F4 Timelines")
+        shows("[ Timelines · Ctrl-\\ ]")
         client.send("\x1bOS")
         shows("Starting workspace")
         sessions = client.home / ".gearfifth" / "sessions"

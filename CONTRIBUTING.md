@@ -3,7 +3,7 @@
 Thank you for helping. This guide takes you from a fresh clone to a pull request.
 Read it top to bottom once; after that, the command blocks are all you need.
 
-- Code map and recipes: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- Client and extension interfaces: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - Release steps: [docs/RELEASING.md](docs/RELEASING.md)
 - Questions and bug reports: [GitHub issues](https://github.com/Vineet829/gearfifth/issues)
 

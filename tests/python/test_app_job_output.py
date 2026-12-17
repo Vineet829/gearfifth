@@ -274,7 +274,7 @@ def test_what_the_tab_keeps_of_one_output_is_bounded(monkeypatch):
 
 def test_a_reading_for_the_count_says_nothing_in_another_tab():
     app = Jobs()
-    app.controller.open_work("usage")
+    app.controller.open_work("activity")
     app.view.set_work(loading=True, message="Reading…")
     app.controller._peek("jobs")
     app.answer(error={"code": "io", "message": "Storage file is damaged"})
@@ -502,3 +502,35 @@ def test_the_replay_excuses_only_the_list():
     app.start()
     app.client.request("jobs", {"action": "stop", "id": A})
     assert app.client.surprises() == [("jobs", {"action": "stop", "id": A})]
+
+
+def test_command_output_from_activity_opens_the_chosen_command_after_listing():
+    app = Jobs()
+    app.controller.open_work("jobs", job=B)
+    assert app.work.remembered_view == "activity"
+    assert [params for _, params in app.asked()] == [{"action": "list"}]
+    app.list(record(A), record(B, "exited", exit_code=1))
+    assert app.page("failure") == {"action": "output", "id": B, "stream": "stderr", "offset": 0}
+    assert app.work.job_output["id"] == B
+
+
+@pytest.mark.parametrize("reading", [False, True])
+def test_stop_reply_with_final_state_still_reads_the_tail_of_the_open_log(reading):
+    app = Jobs()
+    app.open(record())
+    app.jobs.open(A, "stdout")
+    app.page("working", None, record(), capture_complete=False)
+    if reading:
+        app.loop.advance(app_jobs.POLL_SECONDS)
+        app.list(record())
+    app.jobs.stop(A)
+    stopped = record(A, "cancelled", stop_requested=True)
+    app.answer({"job": stopped}, at=-1)
+    if reading:
+        app.page("working...", None, record(), capture_complete=False)
+    app.list(stopped)
+    assert [params["action"] for _, params in app.asked()] == ["output"]
+    app.page("working...\nfinished", None, stopped)
+    assert app.shown()["text"].endswith("finished")
+    app.loop.advance(60)
+    assert not app.asked()

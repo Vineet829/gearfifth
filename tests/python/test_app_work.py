@@ -54,7 +54,6 @@ def test_the_plan_follows_the_task_and_the_work_panel_reads_plan_and_changes():
     app.controller.show_work("jobs")
     app.loop.run()
     assert app.view.work.job_rows == [] and app.client.sent("jobs") == [{"action": "list"}]
-    app.controller.show_work("usage")
     usage = app.view.work.usage
     assert (usage.tasks, usage.model_calls, usage.input_tokens) == (1, 11, 1400)
     app.controller.load_context_detail()

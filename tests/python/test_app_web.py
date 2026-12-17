@@ -186,6 +186,16 @@ def test_inspect_changes_at_an_intermediate_checkpoint_and_return_to_it(windows)
     select_checkpoint(root)
     assert not shown(button("parent-changes"))
     select_checkpoint(selected)
+    assert "Checkpoint activity" in panel_text()
+    click(window, button("steps"))
+    assert wait_for(lambda: request("steps"))
+    number, _, fields = request("steps")
+    assert fields["checkpoint"] == selected
+    client.receive({"id": number, "result": {"node": selected, "steps": [{"text": "Saved edit"}]}})
+    assert wait_for(lambda: "Saved edit" in panel_text())
+    assert "Checkpoint activity" in panel_text() and "View steps" not in panel_text()
+    click(window, button("back"))
+    assert wait_for(lambda: shown(f'[data-timeline-selected="{selected}"]'))
     click(window, button("parent-changes"))
 
     last_reply = 0
@@ -516,6 +526,12 @@ def test_long_snippet_disclosure_preserves_full_code_wrap_and_keyboard_focus(win
         lambda: run_js(window, "document.querySelector('.code pre code').childElementCount === 35")
     )
     activate(".code-head .chip-button")
+    # Let WebEngine finish the wrap keypress before moving focus to the header.
+    assert wait_for(
+        lambda: run_js(
+            window, "document.activeElement.matches('.code.wrap .chip-button[aria-pressed=true]')"
+        )
+    )
     activate(header, Qt.Key.Key_Space)
     assert wait_for(
         lambda: run_js(window, "document.querySelector('.code pre').offsetHeight === 0")
@@ -546,6 +562,11 @@ def test_long_snippet_disclosure_preserves_full_code_wrap_and_keyboard_focus(win
     assert wait_for(lambda: "value_34 = 34" in QApplication.clipboard().text())
     expanded = QApplication.clipboard().text()
     activate(header)
+    assert wait_for(
+        lambda: run_js(
+            window, "document.activeElement.matches('.code-disclosure[aria-expanded=false]')"
+        )
+    )
     QApplication.clipboard().clear()
     activate(copy_answer)
     assert wait_for(lambda: QApplication.clipboard().text() == expanded)
@@ -906,13 +927,13 @@ def test_the_sidebar_and_the_work_panel_are_remembered(windows, tmp_path):
     assert wait_for(
         lambda: run_js(window, "document.getElementById('app').classList.contains('no-sidebar')")
     )
-    window._intent('{"type": "work", "view": "usage"}')
-    assert wait_for(lambda: run_js(window, "!!document.querySelector('#work .context-card')"))
+    window._intent('{"type": "work", "view": "changes"}')
+    assert wait_for(lambda: run_js(window, "!!document.querySelector('#work-tab-changes.on')"))
     window.show_panel("shortcuts")
     assert wait_for(lambda: run_js(window, "document.querySelectorAll('.shortcut').length") > 15)
     saved = json.loads(path.read_text())
     assert saved["sidebar_open"] is False
-    assert saved["work_view"] == "usage" and "work_open" not in saved
+    assert saved["work_view"] == "changes" and "work_open" not in saved
 
 
 @pytest.mark.parametrize(("entry", "width"), [("button", 1728), ("F4", 840)])
@@ -1070,7 +1091,7 @@ def edges(window, selector):
 WIDTHS = [(1728, 1117), (1440, 900), (1280, 800), (1024, 700)]
 
 
-SIDEBAR = 301  # a rail of 54 and a list of 247
+SIDEBAR = 301  # The full column folds to a 54-point toolbar.
 COLUMN = 760  # the conversation's column at the Normal size
 SIDE = 48  # the least space on each side of the column
 
@@ -1095,7 +1116,7 @@ def test_the_conversation_is_one_centred_column_with_the_box_at_the_bottom(windo
     width, height = size
     factor = 1.0
     assert edges(window, "#sidebar") == pytest.approx((0, SIDEBAR), abs=1)
-    assert edges(window, "#sidebar .rail")[1] == pytest.approx(54, abs=1)
+    assert edges(window, "#sidebar .rail") == pytest.approx((0, SIDEBAR), abs=1)
     assert edges(window, "#main") == pytest.approx((SIDEBAR, width), abs=1)
     # The first task and its workspace sit just above the box in its usual position.
     assert wait_for(lambda: box(window, "#dock .composer")[1] > 0)
@@ -1124,8 +1145,8 @@ def test_the_open_panel_takes_the_right_and_the_column_centres_in_the_rest(windo
     ready(window)
     window._intent('{"type": "send", "text": "x"}')
     assert wait_for(lambda: run_js(window, "!!document.querySelector('.user-item')"))
-    window._intent('{"type": "work", "view": "usage"}')
-    assert wait_for(lambda: run_js(window, "!!document.querySelector('#work .context-card')"))
+    window._intent('{"type": "work", "view": "changes"}')
+    assert wait_for(lambda: run_js(window, "!!document.querySelector('#work-tab-changes.on')"))
     QTest.qWait(250)  # the panel's entrance
     width = size[0]
     panel = edges(window, "#work")
@@ -1164,8 +1185,8 @@ def test_a_hidden_sidebar_is_gone_and_comes_back_from_the_top_left(windows, tmp_
     window._intent('{"type": "send", "text": "x"}')
     assert wait_for(lambda: run_js(window, "!!document.querySelector('.user-item')"))
     if panel:
-        window._intent('{"type": "work", "view": "usage"}')
-        assert wait_for(lambda: run_js(window, "!!document.querySelector('#work .context-card')"))
+        window._intent('{"type": "work", "view": "changes"}')
+        assert wait_for(lambda: run_js(window, "!!document.querySelector('#work-tab-changes.on')"))
     click(window, "#sidebar .rail .hide")
     assert wait_for(lambda: box(window, "#sidebar")[1] == 0)
     QTest.qWait(250)
@@ -1209,7 +1230,7 @@ def changed_files(window, client):
 
 def test_the_panel_stays_closed_and_its_button_says_when_there_are_changes(windows, tmp_path):
     path = tmp_path / "saved.json"
-    path.write_text(json.dumps({"work_view": "plan"}))
+    path.write_text(json.dumps({"work_view": "changes"}))
     window, clients = windows("edit_approved", size=(1728, 1117), settings_path=path)
     ready(window)
     QTest.qWait(300)
@@ -1237,7 +1258,7 @@ def test_the_divider_is_dragged_and_kept(windows, tmp_path):
     path = tmp_path / "divider.json"
     window, _ = windows("long_task", size=(1728, 1117), settings_path=path)
     ready(window)
-    window._intent('{"type": "work", "view": "usage"}')
+    window._intent('{"type": "work", "view": "changes"}')
     assert wait_for(lambda: run_js(window, "!!document.querySelector('#work .resize')"))
     QTest.qWait(250)
     assert box(window, "#work")[1] == pytest.approx(523, abs=1)
@@ -1252,8 +1273,8 @@ def test_the_divider_is_dragged_and_kept(windows, tmp_path):
     assert box(window, "#work")[1] == pytest.approx(643, abs=1)
     again, _ = windows("long_task", size=(1728, 1117), settings_path=path)
     ready(again)
-    again._intent('{"type": "work", "view": "usage"}')
-    assert wait_for(lambda: run_js(again, "!!document.querySelector('#work .context-card')"))
+    again._intent('{"type": "work", "view": "changes"}')
+    assert wait_for(lambda: run_js(again, "!!document.querySelector('#work-tab-changes.on')"))
     QTest.qWait(250)
     assert box(again, "#work")[1] == pytest.approx(643, abs=1)
     # Narrower windows keep the conversation's minimum (here beside the rail); the
@@ -1292,7 +1313,7 @@ def test_files_dragged_onto_the_window_are_attached_or_refused_with_a_cue(window
     actions = Qt.DropAction.CopyAction
     buttons, keys = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
     files = mime(tmp_path / "parser.py")
-    QApplication.sendEvent(target, QDragEnterEvent(point.toPoint(), actions, files, buttons, keys))
+    QApplication.sendEvent(target, QDragEnterEvent(point, actions, files, buttons, keys))
     assert wait_for(
         lambda: run_js(window, "!!document.querySelector('.composer .drop-cue:not(.no)')")
     )
@@ -1302,7 +1323,7 @@ def test_files_dragged_onto_the_window_are_attached_or_refused_with_a_cue(window
     assert wait_for(lambda: run_js(window, script) == "@parser.py ")
     assert run_js(window, "!document.querySelector('.drop-cue')")
     folder = mime(tmp_path)
-    QApplication.sendEvent(target, QDragEnterEvent(point.toPoint(), actions, folder, buttons, keys))
+    QApplication.sendEvent(target, QDragEnterEvent(point, actions, folder, buttons, keys))
     assert wait_for(lambda: run_js(window, "!!document.querySelector('.composer .drop-cue.no')"))
     QApplication.sendEvent(target, QDragLeaveEvent())
     assert wait_for(lambda: run_js(window, "!document.querySelector('.drop-cue')"))
@@ -1513,7 +1534,7 @@ def test_the_approval_menu_offers_three_modes_and_only_auto_stands_out(windows):
     )
     assert rows == [
         ["Ask", "Asks before every change or command", False],
-        ["Auto", "Runs on this computer; asks only before destructive actions", True],
+        ["Auto", "Runs locally and asks about destructive or unknown actions", True],
         [
             "Sandbox",
             "Never asks; commands run in the OS sandbox, which can change only this folder",
@@ -1551,24 +1572,24 @@ def test_compact_work_header_fits_counts_and_wraps_accessibly_for_larger_text(wi
         job_rows=[JobRow(f"job-{i}", "check", "exited") for i in range(22)],
     )
     assert wait_for(
-        lambda: run_js(window, "document.querySelectorAll('.work-head .count').length") == 2
+        lambda: run_js(window, "document.querySelectorAll('.work-head .count').length") == 1
     )
     geometry = (
         "JSON.stringify([...document.querySelectorAll('.work-head button')].map(b => {"
         "const r = b.getBoundingClientRect(); return [r.top, r.width, r.height]}))"
     )
     assert run_js(window, "document.getElementById('work').clientWidth") == 400
-    run_js(window, "document.getElementById('work-tab-plan').focus(); 1")
-    for view in ("plan", "changes", "timelines"):
+    run_js(window, "document.getElementById('work-tab-activity').focus(); 1")
+    for view in ("activity", "changes"):
         assert wait_for(lambda: run_js(window, "document.activeElement.id") == "work-tab-" + view)
         rows = json.loads(run_js(window, geometry))
-        assert len(rows) == 7 and len({top for top, _, _ in rows}) == 1
+        assert len(rows) == 4 and len({top for top, _, _ in rows}) == 1
         assert all(width >= 28 and height >= 32 for _, width, height in rows)
-        if view != "timelines":
+        if view != "changes":
             QTest.keyClick(proxy(window), Qt.Key.Key_Right)
     run_js(window, "document.documentElement.style.setProperty('--scale', '1.6'); 1")
     rows = json.loads(run_js(window, geometry))
-    assert len({top for top, _, _ in rows}) >= 2
+    assert len(rows) == 4
     assert rows[-1][0] == rows[0][0]  # the panel's close button stays on the first line
     visible_controls = (
         "[...document.querySelectorAll('.work-head button')].every(b => {"
@@ -1577,7 +1598,7 @@ def test_compact_work_header_fits_counts_and_wraps_accessibly_for_larger_text(wi
     )
     assert run_js(window, visible_controls)
     QTest.keyClick(proxy(window), Qt.Key.Key_End)
-    assert wait_for(lambda: run_js(window, "document.activeElement.id") == "work-tab-usage")
+    assert wait_for(lambda: run_js(window, "document.activeElement.id") == "work-tab-changes")
     run_js(window, "document.documentElement.style.setProperty('--scale', '1'); 1")
     window.view.set_work(
         changes=[ChangedFile(f"file-{i}") for i in range(999)],
@@ -1586,7 +1607,7 @@ def test_compact_work_header_fits_counts_and_wraps_accessibly_for_larger_text(wi
     badges = (
         "Array.from(document.querySelectorAll('.work-head .count'), b => b.textContent).join(',')"
     )
-    assert wait_for(lambda: run_js(window, badges) == "999,999")
+    assert wait_for(lambda: run_js(window, badges) == "999")
     assert run_js(window, visible_controls)
     assert window.page.console == []
 
@@ -1667,9 +1688,8 @@ def test_job_output_preserves_keyboard_focus_on_refresh_and_terminal_outcomes(wi
             "document.querySelector('#work-content').innerText.includes('No background commands')",
         )
     )
-    assert (
-        not window.view.work.job_output
-        and run_js(window, "document.activeElement.id") == "work-tab-jobs"
+    assert not window.view.work.job_output and run_js(
+        window, "document.activeElement.id === 'work-tab-activity'"
     )
     window.view.set_work(job_rows=rows[:4])
     assert wait_for(lambda: run_js(window, "document.querySelectorAll('.job').length") == 4)
@@ -1697,7 +1717,7 @@ def test_live_plan_follows_the_current_task_and_opens_the_exact_folded_step(wind
     title = run_js(window, "document.querySelector('.plan-task').innerText")
     assert title.endswith("…") and len(title) <= 97 and "\n" not in title
     click(window, ".plan-activity button")
-    assert run_js(window, "document.activeElement.matches('.bubble')")
+    assert wait_for(lambda: run_js(window, "document.activeElement.matches('.bubble')"))
     assert run_js(window, "document.activeElement.innerText").strip() == task.strip()
     window._intent(json.dumps({"type": "send", "text": "Include whitespace-only input"}))
     for call_id, name in (("old", "first.txt"), ("new", "parser.py")):
@@ -2016,9 +2036,9 @@ def test_the_top_bar_the_box_and_the_selected_session_in_a_running_session(windo
     assert run_js(window, f"{context}.offsetParent !== null")
     assert run_js(window, f"{context}.dataset.tip").startswith("Context used by the last task")
     assert run_js(window, f"{context}.nextElementSibling.classList.contains('model')")
-    # The selected session: a rounded pill inset 8 points from each side of the list.
+    # The selected session: a rounded pill inset 12 points from each side of the list.
     left, _, right, _ = rect(window, ".session.current")
-    assert left - 54 == pytest.approx(8, abs=1) and 301 - right == pytest.approx(8, abs=1)
+    assert (left, right) == pytest.approx((12, SIDEBAR - 12), abs=1)
     assert (
         run_js(
             window, "getComputedStyle(document.querySelector('.session.current .title')).fontWeight"
@@ -2180,7 +2200,7 @@ PROBLEMS = """(() => {
   const name = (n) => (n.id ? '#' + n.id : '') + '.' + String(n.className.baseVal ?? n.className).split(' ').join('.')
     + ' ' + (n.getAttribute('aria-label') || n.textContent || '').trim().slice(0, 30);
   if (document.documentElement.scrollWidth > W + 1) found.push('the page is wider than the window');
-  const controls = '#topbar button, .rail button, #dock button, #dock textarea, #sidebar .search, .list-head,'
+  const controls = '#topbar button, .rail button, #dock button, #dock textarea, #sidebar .search, #sidebar .new-session, .workspace button,'
     + ' #work .tab, #work .work-head button, .panel button, .panel-head, #zoom-note';
   // A control in a list that scrolls is reached by scrolling: only its sides count.
   const scroller = (n) => { for (let p = n.parentElement; p; p = p.parentElement) {
@@ -2273,8 +2293,8 @@ def test_every_part_of_the_window_stays_usable_at_either_end_of_the_zoom(
         assert run_js(window, PROBLEMS) == "", "sessions over the conversation"
         QTest.keyClick(proxy(window), Qt.Key.Key_Escape)
         assert wait_for(lambda: not run_js(window, listed))
-    window._intent('{"type": "work", "view": "usage"}')
-    assert wait_for(lambda: run_js(window, "!!document.querySelector('#work .context-card')"))
+    window._intent('{"type": "work", "view": "changes"}')
+    assert wait_for(lambda: run_js(window, "!!document.querySelector('#work-tab-changes.on')"))
     QTest.qWait(300)
     assert run_js(window, PROBLEMS) == "", "work panel"
     window._intent('{"type": "work_close"}')
@@ -2370,9 +2390,9 @@ def test_the_sidebar_lists_the_folder_s_sessions_by_time_with_the_open_one_selec
         )
     )
     assert min(sizes) >= 13
-    # The selected row: the pill inset 8 points from each side of the list.
+    # The selected row: the pill inset 12 points from each side of the list.
     left, _, right, _ = rect(window, ".session.current")
-    assert left - 54 == pytest.approx(8, abs=1) and 301 - right == pytest.approx(8, abs=1)
+    assert (left, right) == pytest.approx((12, SIDEBAR - 12), abs=1)
 
 
 def test_the_sidebar_s_new_session_row_folder_and_rail_name_their_keys(windows):
@@ -2386,7 +2406,7 @@ def test_the_sidebar_s_new_session_row_folder_and_rail_name_their_keys(windows):
         "Ctrl+N",
     )
     # The folder: its name, and its full path in its tooltip and its menu.
-    head = "#sidebar .list-head .folder"
+    head = "#sidebar .workspace .folder"
     assert run_js(window, f"document.querySelector('{head} .name').textContent") == "project"
     assert "/work/project" in run_js(window, f"document.querySelector('{head}').dataset.tip")
     run_js(window, f"document.querySelector('{head}').click(); 1")
@@ -2399,16 +2419,20 @@ def test_the_sidebar_s_new_session_row_folder_and_rail_name_their_keys(windows):
         window, "document.querySelector('.menu .menu-title').textContent"
     )
     QTest.keyClick(proxy(window), Qt.Key.Key_Escape)
-    # Every icon on the rail has a tooltip, and the ones with a key name it.
+    # Wide windows have one set of actions. The shortcuts stay on their controls.
+    assert run_js(window, "document.querySelector('#sidebar .search .keys').textContent") in (
+        "⌘F",
+        "Ctrl+F",
+    )
     tips = json.loads(
         run_js(
             window,
-            "JSON.stringify([...document.querySelectorAll('.rail .icon-button')]"
+            "JSON.stringify([...document.querySelectorAll('.rail .icon-button, .workspace .icon-button')]"
             ".filter(n => n.offsetParent).map(n => [n.dataset.tip, n.dataset.keys || '']))",
         )
     )
     named = dict(tips)
-    assert named["New session"] and named["Search sessions"] and named["Settings"]
+    assert set(named) == {"Settings", "Hide the sidebar"} and named["Settings"]
     assert named["Hide the sidebar"] and all(words for words, _ in tips)
     run_js(window, f"document.querySelector('{new}').click(); 1")
     assert wait_for(lambda: len(clients) == 2)  # a new session: a new runtime
@@ -2475,12 +2499,15 @@ def test_gear_fifth_s_own_look_the_gear_mark_and_its_working_sign(windows):
 
     window, clients = windows("edit_approved", size=(1728, 1117))
     ready(window)
-    # The mark is the gear, at rest in the blue, on the rail and the start screen.
+    # The mark is the gear, at rest in the blue, on the rail and the start screen: an
+    # outline drawn with the icons' pen.
     for where in ("#sidebar .rail", "#start"):
         assert run_js(
             window, f"!!document.querySelector('{where} svg.mark path[fill-rule=evenodd]')"
         )
-    colour = run_js(window, "getComputedStyle(document.querySelector('#start .mark')).fill")
+    mark = "getComputedStyle(document.querySelector('#start .mark'))"
+    assert run_js(window, mark + ".strokeWidth") == "1.5px"
+    colour = run_js(window, mark + ".stroke")
     red, green, blue = (int(part) for part in colour[4:-1].split(","))
     assert blue > red + 80
     assert json.loads(run_js(window, MOVING)) == []
@@ -2882,15 +2909,15 @@ def test_usage_shows_all_of_a_long_context_report_and_keeps_it_open(windows):
         click(window, selector)
 
     def shown():
-        return run_js(window, "document.querySelector('#work .output pre').textContent")
+        return run_js(window, "document.querySelector('#overlay .output pre').textContent")
 
     last_lines = "\n".join(report.split("\n")[-12:])
-    more = "#work .output .more"
-    press("button[data-key=panel]")
-    assert wait_for(lambda: run_js(window, "!!document.getElementById('work-tab-usage')"))
-    press("#work-tab-usage")
-    assert wait_for(lambda: run_js(window, "!!document.querySelector('#work .context-card')"))
-    press("#work .context-card .link-button")
+    more = "#overlay .output .more"
+    window.view.set_status(context_tokens=100, context_window=1000)
+    assert wait_for(lambda: run_js(window, "!document.querySelector('button.context').hidden"))
+    press("button.context")
+    assert wait_for(lambda: run_js(window, "!!document.querySelector('#overlay .context-card')"))
+    press("#overlay .context-card .link-button")
     assert wait_for(lambda: run_js(window, f"!!document.querySelector({json.dumps(more)})"))
     assert shown() == last_lines
     press(more)
@@ -2898,17 +2925,239 @@ def test_usage_shows_all_of_a_long_context_report_and_keeps_it_open(windows):
     assert run_js(window, f"document.querySelector({json.dumps(more)}).textContent") == (
         "Show the last lines only"
     )
-    # Any change to the panel draws it again; the whole report stays shown.
+    # The report stays expanded when the context message changes.
     note = "Context details can be read when the step ends."
-    window.view.set_work(message=note)
+    window.view.set_work(context_message=note)
     assert wait_for(
-        lambda: run_js(window, "document.querySelector('#work .work-body').textContent").endswith(
-            note
-        )
+        lambda: run_js(
+            window, "document.querySelector('#overlay .context-body').textContent"
+        ).endswith(note)
     )
     assert shown() == report
     press(more)
     assert wait_for(lambda: shown() == last_lines)
-    press("#work .output .tools button")
+    press("#overlay .output .tools button")
     assert wait_for(lambda: QApplication.clipboard().text() == report)
     assert window.page.console == [] and not client.sent("send")
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_session_search_keeps_the_match_and_the_keyboard_in_the_sidebar(windows, compact):
+    import time
+
+    from gearfifth.app.sessions import SessionRow
+
+    window, clients = windows("edit_approved", size=(1024, 700))
+    ready(window)
+    now = int(time.time() * 1000)
+    window.view.set_sessions(
+        [
+            SessionRow(
+                "first",
+                "Investigate all the paths through the retry queue and fix the filter",
+                "",
+                1,
+                now,
+            ),
+            SessionRow("FILTER-02", "Review search options", "", 1, now),
+        ]
+    )
+    if compact:
+        window.controller.open_work("changes")
+        assert wait_for(
+            lambda: run_js(window, "document.querySelector('.rail .sessions').offsetWidth > 0")
+        )
+        assert run_js(window, "document.querySelector('.rail .find').dataset.keys") in (
+            "⌘F",
+            "Ctrl+F",
+        )
+        assert run_js(window, "document.querySelector('.rail .new').dataset.keys") in (
+            "⌘N",
+            "Ctrl+N",
+        )
+        click(window, ".rail .sessions")
+        # Qt delivers the click to Chromium asynchronously. A hidden input
+        # has a zero-sized rectangle, so measuring it now can click (0, 0).
+        assert wait_for(
+            lambda: run_js(
+                window, "document.querySelector('#sidebar .search input').offsetWidth > 0"
+            )
+        )
+    field = "#sidebar .search input"
+    click(window, field)
+    assert wait_for(lambda: run_js(window, "document.activeElement.matches('#sidebar input')"))
+    QTest.keyClicks(proxy(window), "fil")
+    assert wait_for(lambda: run_js(window, "document.activeElement.value") == "fil")
+    window.post({**window._snapshot(), "draft": "Draft refreshed during search"})
+    assert wait_for(
+        lambda: (
+            run_js(window, "document.querySelector('.composer textarea').value")
+            == "Draft refreshed during search"
+        )
+    )
+    assert run_js(window, "document.activeElement.value") == "fil"
+    QTest.keyClicks(proxy(window), "ter")
+    # Both the prefix and the full search match the same two sessions.
+    assert wait_for(
+        lambda: (
+            run_js(
+                window,
+                "[...document.querySelectorAll('#sessions .session mark')].map(m => m.textContent.toLowerCase()).join(',')",
+            )
+            == "filter,filter"
+        )
+    )
+    assert run_js(
+        window,
+        """[...document.querySelectorAll('#sessions .session mark')].every(m =>
+      m.textContent.toLowerCase() === 'filter' && m.getBoundingClientRect().right <=
+      m.closest('.title').getBoundingClientRect().right + 1)""",
+    )
+    assert run_js(
+        window,
+        "document.querySelector('[data-session=first] .title').dataset.words.endsWith('fix the filter')",
+    )
+    for key, expected in (
+        (Qt.Key.Key_Down, "first"),
+        (Qt.Key.Key_Down, "FILTER-02"),
+        (Qt.Key.Key_Up, "first"),
+    ):
+        QTest.keyClick(proxy(window), key)
+        assert wait_for(
+            lambda: run_js(window, "document.activeElement.dataset.session") == expected
+        )
+    QTest.keyClick(proxy(window), Qt.Key.Key_Escape)
+    assert wait_for(lambda: run_js(window, "document.activeElement.value") == "filter")
+    QTest.keyClick(proxy(window), Qt.Key.Key_Escape)
+    assert wait_for(
+        lambda: run_js(
+            window,
+            "document.activeElement.matches('#sidebar input') && !document.activeElement.value",
+        )
+    )
+    QTest.keyClick(proxy(window), Qt.Key.Key_Escape)
+    target = ".rail .sessions" if compact else ".composer textarea"
+    assert wait_for(lambda: run_js(window, f"document.activeElement.matches('{target}')"))
+    assert not clients[0].sent("cancel") and not window.page.console
+
+
+def test_session_actions_keep_titles_steady_and_workspace_stays_visible(windows):
+    import time
+
+    from gearfifth.app.sessions import SessionRow
+
+    window, _ = windows("edit_approved", size=(1024, 700))
+    ready(window)
+    now = int(time.time() * 1000)
+    window.view.set_sessions(
+        [
+            SessionRow(f"s{i}", f"Run {i} and validate the session history", "", 1, now)
+            for i in range(50)
+        ]
+    )
+    assert wait_for(lambda: run_js(window, "!!document.querySelector('[data-session=s49]')"))
+    footer = rect(window, "#sidebar .workspace")
+    title = "[data-session=s49] .title"
+    run_js(
+        window, "document.querySelector('[data-session=s49]').scrollIntoView({block:'nearest'}); 1"
+    )
+    before = rect(window, title)
+    click(window, "#sidebar .search input")
+    QTest.keyClicks(proxy(window), "Run 5 ")
+    assert wait_for(
+        lambda: run_js(window, "document.querySelectorAll('#sessions .session').length == 1")
+    )
+    QTest.keyClick(proxy(window), Qt.Key.Key_Escape)
+    assert wait_for(lambda: run_js(window, "!!document.querySelector('[data-session=s49]')"))
+    assert rect(window, title) == before
+    run_js(window, "document.querySelector('[data-session=s49] .more-actions').focus(); 1")
+    assert rect(window, title) == before
+    assert rect(window, "#sidebar .workspace") == footer and before[3] <= footer[1]
+    click(window, "[data-session=s49] .more-actions")
+    assert wait_for(lambda: run_js(window, "!!document.querySelector('.menu')"))
+    assert rect(window, title) == before
+    QTest.keyClick(proxy(window), Qt.Key.Key_Escape)
+    assert wait_for(
+        lambda: run_js(window, "document.activeElement.matches('[data-session=s49] .more-actions')")
+    )
+    click(window, "#sidebar .workspace .folder")
+    assert wait_for(lambda: run_js(window, "!!document.querySelector('.menu-title.path')"))
+    assert rect(window, ".menu-title.path")[3] < footer[1]
+    click(window, "#sidebar .workspace .folder")
+    assert wait_for(lambda: run_js(window, "!document.querySelector('.menu-title.path')"))
+    assert not window.page.console
+
+
+def test_checkpoint_summary_expands_and_requests_all_intervening_steps(windows):
+    window, clients = windows("edit_approved", size=(1440, 900))
+    ready(window)
+    client = clients[-1]
+    client.silent = True
+    source = window.controller.session_id
+    root, read, edit = (f"{source}:{n}" for n in range(1, 4))
+    window.controller.open_work("timelines")
+    assert wait_for(lambda: client.sent("timelines"))
+    request = next(item for item in client.requests if item[1] == "timelines")
+    nodes = [
+        dict(id=root, parent=None, session=source, seq=1, label="Start"),
+        dict(id=read, parent=root, session=source, seq=2, label="Read", activity_only=True),
+        dict(id=edit, parent=read, session=source, seq=3, label="Edit", summary_parent=root),
+    ]
+    graph = {
+        "current": source,
+        "heads": [{"session": source, "name": "Main", "node": edit}],
+        "nodes": nodes,
+    }
+    client.receive({"id": request[0], "result": graph})
+    toggle = "[data-timeline-action=detail]"
+
+    def shown(selector):
+        return run_js(window, f"!!document.querySelector({json.dumps(selector)})")
+
+    middle = f'[data-checkpoint="{read}"]'
+    assert wait_for(lambda: shown(toggle))
+    assert not shown(middle)
+    click(window, toggle)
+    assert wait_for(lambda: shown(middle))
+    click(window, toggle)
+    assert wait_for(lambda: not shown(middle))
+    click(window, "[data-timeline-action=steps]")
+    assert wait_for(
+        lambda: any(
+            name == "timelines"
+            and fields.get("checkpoint") == edit
+            and fields.get("grouped") is True
+            for _, name, fields in client.requests
+        )
+    )
+
+
+def test_work_width_button_restores_custom_width_across_views(windows, tmp_path):
+    path = tmp_path / "width-button.json"
+    window, _ = windows("long_task", size=(1728, 1117), settings_path=path)
+    ready(window)
+    window.controller.open_work("activity")
+    toggle = '#work .work-head [data-key="widen"]'
+
+    def label(text):
+        return (
+            run_js(window, f"document.querySelector('{toggle}')?.getAttribute('aria-label')")
+            == text
+        )
+
+    assert wait_for(lambda: label("Widen panel"))
+    run_js(window, "document.querySelector('#work .resize').focus(); 1")
+    QTest.keyClick(proxy(window), Qt.Key.Key_Left)
+    assert wait_for(lambda: abs(box(window, "#work")[1] - 555) <= 1)
+    for view in ("changes", "timelines", "activity"):
+        click(window, toggle)
+        assert wait_for(lambda: label("Narrow panel") and box(window, "#work")[1] > 555)
+        window.controller.open_work(view)
+        assert wait_for(
+            lambda: run_js(window, "document.querySelector('#work').dataset.view") == view
+        )
+        click(window, toggle)
+        assert wait_for(lambda: label("Widen panel") and abs(box(window, "#work")[1] - 555) <= 1)
+    assert json.loads(path.read_text())["work_width"] == 555
+    window.resize(940, 800)
+    assert wait_for(lambda: run_js(window, f"document.querySelector('{toggle}').hidden"))
